@@ -1,2 +1,174 @@
 # arch-script
-Personal script to install and configure Arch Linux
+
+> Opinionated, interactive Arch Linux installer. Hyprland (via HyDE), NVIDIA-friendly, developer focused.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Platform: Arch Linux](https://img.shields.io/badge/Platform-Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](https://archlinux.org/)
+[![Shell: Bash](https://img.shields.io/badge/Shell-Bash-4EAA25?logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
+[![Desktop: Hyprland](https://img.shields.io/badge/Desktop-Hyprland-5E81AC)](https://hyprland.org/)
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Requirements](#requirements)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [What Gets Installed](#what-gets-installed)
+- [Post-Install Setup](#post-install-setup)
+- [Companion Scripts](#companion-scripts)
+- [Troubleshooting](#troubleshooting)
+- [Disclaimer](#disclaimer)
+- [License](#license)
+
+---
+
+## Overview
+
+`install-arch-new.sh` is a single-file Bash installer that takes a fresh Arch Linux live ISO from boot to a fully configured Hyprland desktop. It handles the common pain points of an Arch install: NVIDIA + Wayland quirks, multi-disk layouts, secondary data drives, hybrid GPU laptops, and a sane post-install bootstrap.
+
+The script is interactive (prompts for disk, hostname, keymap, timezone, passwords, optional secondary disks) and idempotent where it can be, with explicit warnings before destructive actions.
+
+## Features
+
+- **Interactive disk picker** with auto-detection of the live USB and exclusion from the candidate list.
+- **Optional secondary disks**, formatted (`ext4` / `btrfs`) or mounted as-is, auto-added to `/etc/fstab` with `nofail`.
+- **GPU auto-detection** for NVIDIA, AMD, and Intel. Hybrid laptops get both stacks.
+- **NVIDIA + Wayland** handled end to end: DKMS module, `nvidia_drm.modeset=1`, mkinitcpio MODULES wiring, pacman hook for kernel rebuilds.
+- **UEFI and BIOS/Legacy** boot supported.
+- **HyDE desktop** installed and pre-configured (Hyprland, Waybar, Rofi, Mako, Kitty, swww, hyprlock, hypridle).
+- **Editor picker** at install time (VS Code, VSCodium, Zed, Emacs, Sublime).
+- **Dev toolchain** on the host (Docker, Python, git, jq, yq), language runtimes go in containers.
+- **Modern shell** stack: zsh + zinit + Starship + eza, bat, fd, ripgrep, fzf, zoxide, btop.
+- **Secret Service** wired via gnome-keyring + PAM auto-unlock, so VS Code, Chromium, etc. get a working keyring.
+- **Disclaimer + consent gate** before any destructive action.
+
+## Requirements
+
+- A booted Arch Linux live ISO (USB or VM).
+- Active internet connection (the script will check).
+- Root shell.
+- At least one installable disk that is not the live USB.
+
+## Quick Start
+
+From the Arch live environment:
+
+```bash
+# Get the script
+curl -O https://raw.githubusercontent.com/IsaccoSordo/arch-script/master/install-arch-new.sh
+chmod +x install-arch-new.sh
+
+# Run it (as root)
+./install-arch-new.sh
+```
+
+The script will prompt for consent, then walk through:
+
+1. Disk selection (primary + optional secondary disks).
+2. Hostname, username, keymap, timezone.
+3. Root and user passwords.
+4. Partitioning and formatting.
+5. Base system install via `pacstrap`.
+6. GPU drivers, bootloader, locale, networking.
+7. Writes a `~/setup.sh` post-install script for first boot.
+
+When it finishes:
+
+```bash
+umount -R /mnt
+reboot
+# After reboot, log in as your user, then:
+bash ~/setup.sh
+```
+
+## Configuration
+
+The defaults at the top of `install-arch-new.sh` are overridable in-place or via the interactive prompts:
+
+| Variable      | Default          | Purpose                                |
+| ------------- | ---------------- | -------------------------------------- |
+| `HOSTNAME`    | `archbox`        | System hostname                        |
+| `USERNAME`    | `user`           | Primary user (wheel group)             |
+| `TIMEZONE`    | `Europe/Zurich`  | Timezone, validated against zoneinfo   |
+| `LOCALE`      | `en_US.UTF-8`    | System locale                          |
+| `KEYMAP`      | `us`             | Console keymap                         |
+| `SWAP_SIZE`   | `8G`             | Swap partition size (0 to skip)        |
+| `ROOT_LABEL`  | `arch`           | Filesystem label for the root partition |
+| `DISK`        | (auto-detected)  | Override to skip the interactive picker |
+
+## What Gets Installed
+
+**Base system** (via `pacstrap`):
+`base`, `base-devel`, `linux`, `linux-firmware`, `linux-headers`, `networkmanager`, `git`, `curl`, `wget`, `zsh`.
+
+**GPU drivers** (only the ones detected):
+- NVIDIA: `nvidia-dkms`, `nvidia-utils`, `lib32-nvidia-utils`, `nvidia-settings`, `libva-nvidia-driver`.
+- AMD: `mesa`, `lib32-mesa`, `vulkan-radeon`, `lib32-vulkan-radeon`, `libva-mesa-driver`, `xf86-video-amdgpu`.
+- Intel: `mesa`, `lib32-mesa`, `vulkan-intel`, `lib32-vulkan-intel`, `intel-media-driver`.
+
+**Bootloader**: GRUB (with `efibootmgr` on UEFI).
+
+**Post-install `setup.sh`** adds:
+- `yay` (AUR helper).
+- Dev: `docker`, `docker-compose`, `docker-buildx`, `python`, `python-pip`, `jq`, `yq`.
+- Editor of your choice (VS Code default).
+- Shell: `starship`, `eza`, `bat`, `fd`, `ripgrep`, `fzf`, `zoxide`, `btop`, `fastfetch`.
+- Apps: `firefox`, `thunar` (+ plugins), `mpv`, `imv`, `gnome-keyring`, `libsecret`.
+- HyDE (Hyprland desktop, theme switcher, dotfiles).
+- gnome-keyring PAM auto-unlock for SDDM and TTY login.
+- zinit, aliases, Starship init wired into HyDE's `ZDOTDIR`.
+- TTY1 auto-launch of Hyprland via `uwsm` (fallback to bare `Hyprland`).
+
+## Post-Install Setup
+
+After the first reboot, log in as the user you created, then:
+
+```bash
+bash ~/setup.sh
+```
+
+This is interactive. You will be asked to pick editor(s), and HyDE's own installer will run with its own prompts (say **YES** when it asks about NVIDIA, defaults are fine otherwise).
+
+Reboot once more. Hyprland will launch automatically. Key HyDE shortcuts:
+
+- `SUPER + Return`: terminal
+- `SUPER + Space`: app launcher
+- `SUPER + H`: keybind cheatsheet
+- `SUPER + Shift + T`: theme switcher
+- `SUPER + Shift + W`: wallpaper picker
+
+## Companion Scripts
+
+### `purge_fastfetch.sh`
+
+HyDE ships with a fastfetch banner that fires on every terminal open and pulls anime images by default. This script removes it surgically: deletes the config dir, strips invocations from `hyde-shell` and every shell startup file, and uninstalls the package.
+
+```bash
+chmod +x purge_fastfetch.sh
+./purge_fastfetch.sh           # dry-run (preview only)
+./purge_fastfetch.sh --apply   # actually patch files
+```
+
+Every file is backed up to `<file>.bak_nokill` before edit.
+
+## Disclaimer
+
+This script is provided **AS IS**, without warranty of any kind. It performs **DESTRUCTIVE** operations including partitioning, formatting, package installation, and bootloader changes.
+
+By running it you accept that:
+- You are solely responsible for any outcome, including data loss, hardware issues, or system instability.
+- You have reviewed the source code.
+- The author and contributors are not liable for any damages.
+
+The full disclaimer is shown interactively at startup and must be accepted before any destructive step.
+
+## License
+
+[MIT](LICENSE) © 2026 Isacco Sordo
+
+## Author
+
+**Isacco Sordo** <[https://github.com/IsaccoSordo](https://github.com/IsaccoSordo)>
