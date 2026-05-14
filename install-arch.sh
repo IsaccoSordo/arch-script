@@ -325,12 +325,34 @@ select_secondary_disks() {
     while true; do
       read -rp "  Mount point [/mnt/$label]: " mount
       [[ -z "$mount" ]] && mount="/mnt/$label"
-      if [[ "$mount" == /* && "$mount" != "/" && "$mount" != "/boot"* \
-            && "$mount" != "/etc"* && "$mount" != "/usr"* && "$mount" != "/var"* \
-            && "$mount" != "/bin"* && "$mount" != "/sbin"* && "$mount" != "/lib"* ]]; then
+      # Must be absolute, no '..' traversal, no trailing slash, not a system
+      # path. We later chown the mount point to the created user; allowing
+      # /etc, /opt, /root etc. here would let that chown clobber system
+      # ownership.
+      if [[ "$mount" == /* \
+            && "$mount" != *".."* \
+            && "$mount" != */ \
+            && "$mount" != "/" \
+            && "$mount" != "/boot"* \
+            && "$mount" != "/etc"* \
+            && "$mount" != "/usr"* \
+            && "$mount" != "/var"* \
+            && "$mount" != "/bin"* \
+            && "$mount" != "/sbin"* \
+            && "$mount" != "/lib"* \
+            && "$mount" != "/lib64"* \
+            && "$mount" != "/opt"* \
+            && "$mount" != "/srv"* \
+            && "$mount" != "/root"* \
+            && "$mount" != "/home"* \
+            && "$mount" != "/tmp"* \
+            && "$mount" != "/run"* \
+            && "$mount" != "/proc"* \
+            && "$mount" != "/sys"* \
+            && "$mount" != "/dev"* ]]; then
         break
       fi
-      warn "Mount point must be absolute and not collide with system paths"
+      warn "Mount point must be absolute, free of '..', and not a system path. Use /mnt/<name> or /data/<name>."
     done
 
     SECONDARY_DISKS+=("$dev")
@@ -499,6 +521,31 @@ setup_secondary_disks() {
   done
 
   success "Secondary disks ready"
+}
+
+# ─── Secondary disk ownership ────────────────────────────────────────────────
+# Give the created user ownership of each secondary mount.
+#   - format mode: filesystem is empty (we just made it), so 'chown -R' is
+#     free and gives the user full control over the new disk.
+#   - keep mode: existing filesystem with pre-existing UIDs. Only chown the
+#     mount point itself (not contents) so existing per-file ownership is
+#     preserved. The user can still read/write at the top level and chown
+#     subtrees manually if they want.
+chown_secondary_disks() {
+  [[ ${#SECONDARY_MOUNTS[@]} -eq 0 ]] && return 0
+  header "Setting Ownership of Secondary Disks"
+  local i
+  for i in "${!SECONDARY_MOUNTS[@]}"; do
+    local mount="${SECONDARY_MOUNTS[$i]}"
+    local fs="${SECONDARY_FORMATS[$i]}"
+    if [[ "$fs" == "keep" ]]; then
+      arch-chroot /mnt chown "$USERNAME:$USERNAME" "$mount"
+      success "Owner set on $mount (top-level only, existing files preserved)"
+    else
+      arch-chroot /mnt chown -R "$USERNAME:$USERNAME" "$mount"
+      success "Owner set recursively on $mount"
+    fi
+  done
 }
 
 # ─── Base install ─────────────────────────────────────────────────────────────
@@ -1287,6 +1334,7 @@ main() {
   setup_secondary_disks
   install_base
   configure_system
+  chown_secondary_disks
   write_postinstall
 
   header "Installation Complete"
