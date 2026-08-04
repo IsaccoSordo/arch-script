@@ -102,6 +102,22 @@ part_suffix() {
   [[ "$1" == *nvme* ]] && echo "p" || echo ""
 }
 
+# Swap size in MiB from the human-readable SWAP_SIZE. "0" yields 0, which is
+# what suppresses the swap partition entirely rather than creating a
+# zero-length one. A bare number is read as GiB, matching the "8G" default.
+# Returns non-zero on anything it cannot parse, so a typo fails before the
+# disk is touched instead of producing a nonsense partition table.
+swap_mib() {
+  local v="${1:-0}"
+  case "$v" in
+    ""|0|0G)   echo 0 ;;
+    *[!0-9G]*) return 1 ;;
+    *G*G*)     return 1 ;;
+    *G)        echo $(( ${v%G} * 1024 )) ;;
+    *)         echo $(( v * 1024 )) ;;
+  esac
+}
+
 select_disk() {
   header "Disk Selection"
 
@@ -397,30 +413,60 @@ partition_disk() {
   local SEP
   SEP="$(part_suffix "$DISK")"
 
+  # Parse before wiping anything: a bad SWAP_SIZE should abort while the disk
+  # is still intact.
+  local SWAP_MIB ROOT_START
+  SWAP_MIB="$(swap_mib "$SWAP_SIZE")" \
+    || die "Invalid SWAP_SIZE '$SWAP_SIZE'. Use e.g. 8G, or 0 to skip swap."
+  ROOT_START=$(( 513 + SWAP_MIB ))
+
   wipefs -af "$DISK"
 
+  # SWAP_SIZE=0 means no swap partition at all -- not a zero-length one. Root
+  # then takes partition 2 instead of 3.
   if $EFI_MODE; then
-    parted -s "$DISK" \
-      mklabel gpt \
-      mkpart ESP fat32 1MiB 513MiB \
-      set 1 esp on \
-      mkpart primary linux-swap 513MiB "$((513 + ${SWAP_SIZE//G/} * 1024))MiB" \
-      mkpart primary ext4 "$((513 + ${SWAP_SIZE//G/} * 1024))MiB" 100%
+    if (( SWAP_MIB > 0 )); then
+      parted -s "$DISK" \
+        mklabel gpt \
+        mkpart ESP fat32 1MiB 513MiB \
+        set 1 esp on \
+        mkpart primary linux-swap 513MiB "${ROOT_START}MiB" \
+        mkpart primary ext4 "${ROOT_START}MiB" 100%
+    else
+      parted -s "$DISK" \
+        mklabel gpt \
+        mkpart ESP fat32 1MiB 513MiB \
+        set 1 esp on \
+        mkpart primary ext4 513MiB 100%
+    fi
   else
-    parted -s "$DISK" \
-      mklabel msdos \
-      mkpart primary ext4 1MiB 513MiB \
-      set 1 boot on \
-      mkpart primary linux-swap 513MiB "$((513 + ${SWAP_SIZE//G/} * 1024))MiB" \
-      mkpart primary ext4 "$((513 + ${SWAP_SIZE//G/} * 1024))MiB" 100%
+    if (( SWAP_MIB > 0 )); then
+      parted -s "$DISK" \
+        mklabel msdos \
+        mkpart primary ext4 1MiB 513MiB \
+        set 1 boot on \
+        mkpart primary linux-swap 513MiB "${ROOT_START}MiB" \
+        mkpart primary ext4 "${ROOT_START}MiB" 100%
+    else
+      parted -s "$DISK" \
+        mklabel msdos \
+        mkpart primary ext4 1MiB 513MiB \
+        set 1 boot on \
+        mkpart primary ext4 513MiB 100%
+    fi
   fi
 
   # Correct suffix: /dev/nvme0n1p1 vs /dev/sda1
   BOOT_PART="${DISK}${SEP}1"
-  SWAP_PART="${DISK}${SEP}2"
-  ROOT_PART="${DISK}${SEP}3"
-
-  info "Partitions: $BOOT_PART  $SWAP_PART  $ROOT_PART"
+  if (( SWAP_MIB > 0 )); then
+    SWAP_PART="${DISK}${SEP}2"
+    ROOT_PART="${DISK}${SEP}3"
+    info "Partitions: $BOOT_PART  $SWAP_PART  $ROOT_PART"
+  else
+    SWAP_PART=""
+    ROOT_PART="${DISK}${SEP}2"
+    info "Partitions: $BOOT_PART  $ROOT_PART  (no swap)"
+  fi
 
   # Small settle delay, NVMe devices occasionally need a moment
   sleep 1
@@ -428,8 +474,19 @@ partition_disk() {
   sleep 1
 
   # FAT32 labels: uppercase, max 11 chars. ext4: max 16. swap: max 15.
-  $EFI_MODE && mkfs.fat -F32 -n BOOT "$BOOT_PART" || mkfs.ext4 -F -L boot "$BOOT_PART"
-  [[ "$SWAP_SIZE" != "0" ]] && { mkswap -L swap "$SWAP_PART"; swapon "$SWAP_PART"; }
+  #
+  # An if/else, not `$EFI_MODE && mkfs.fat ... || mkfs.ext4 ...`: in that form
+  # a *failing* mkfs.fat also triggers the right-hand side, silently putting
+  # ext4 on the ESP. Firmware cannot read it, and set -e does not fire inside
+  # an && list, so the install continues to completion and the machine simply
+  # never boots.
+  if $EFI_MODE; then
+    mkfs.fat -F32 -n BOOT "$BOOT_PART"
+  else
+    mkfs.ext4 -F -L boot "$BOOT_PART"
+  fi
+  # SWAP_PART is empty exactly when no swap partition was created.
+  [[ -n "$SWAP_PART" ]] && { mkswap -L swap "$SWAP_PART"; swapon "$SWAP_PART"; }
   mkfs.ext4 -F -L "$ROOT_LABEL" "$ROOT_PART"
 
   mount "$ROOT_PART" /mnt
@@ -899,23 +956,14 @@ HOSTS_EOF
 
     GRUB_CMDLINE_EXTRA="nvidia_drm.modeset=1 nvidia_drm.fbdev=1"
 
-    # Rebuild initramfs on every nvidia or kernel update
-    mkdir -p /etc/pacman.d/hooks
-    cat > /etc/pacman.d/hooks/nvidia.hook << 'HOOK'
-[Trigger]
-Operation=Install
-Operation=Upgrade
-Operation=Remove
-Type=Package
-Target=nvidia-dkms
-Target=linux
-
-[Action]
-Description=Rebuilding initramfs after nvidia update...
-When=PostTransaction
-NeedsTargets
-Exec=/bin/sh -c 'while read -r trg; do case $trg in linux) mkinitcpio -P; esac; done'
-HOOK
+    # No custom initramfs hook here: mkinitcpio ships 90-mkinitcpio-install.hook,
+    # which already triggers on usr/lib/modules/*/vmlinuz (kernel updates),
+    # usr/src/*/dkms.conf and usr/lib/modules/*/extramodules/ (driver rebuilds).
+    # The hook this replaced targeted the package name `nvidia-dkms`, which no
+    # longer exists -- Arch dropped the proprietary module packages and
+    # nvidia-open-dkms merely *provides* that name, while pacman hooks match
+    # real package names. It fired for nothing, and its Exec ignored every
+    # target except `linux` in any case.
     success "NVIDIA drivers installed"
   fi
 
@@ -925,7 +973,6 @@ HOOK
       lib32-mesa \
       vulkan-radeon \
       lib32-vulkan-radeon \
-      libva-mesa-driver \
       xf86-video-amdgpu
     success "AMD drivers installed"
   fi
@@ -942,7 +989,8 @@ HOOK
 
   if [[ "$HAS_NVIDIA" == "false" && "$HAS_AMD" == "false" && "$HAS_INTEL" == "false" ]]; then
     # Virtual machine or unrecognised GPU. Mesa covers virtio/vmware/qxl
-    pacman -S --noconfirm --needed mesa libva-mesa-driver
+    # (mesa provides libva-mesa-driver, which is no longer its own package)
+    pacman -S --noconfirm --needed mesa
     success "Mesa fallback drivers installed"
   fi
 
@@ -1000,8 +1048,6 @@ PW_EOF
 # ─── Post-install script ──────────────────────────────────────────────────────
 write_postinstall() {
   header "Writing Post-Install Script"
-
-  mkdir -p /mnt/etc/pacman.d/hooks
 
   mkdir -p /mnt/home/"$USERNAME"
   cat > /mnt/home/"$USERNAME"/setup.sh << 'SETUP_EOF'
@@ -1183,9 +1229,30 @@ if [[ -d "$HOME/.config" ]]; then
   success "Backed up ~/.config"
 fi
 
-if [[ ! -d "$HOME/HyDE" ]]; then
-  git clone --depth 1 https://github.com/HyDE-Project/HyDE "$HOME/HyDE"
+# HyDE tracks master by default, deliberately.
+#
+# Arch is rolling and Hyprland moves on its own schedule. A frozen desktop
+# config eventually stops matching the compositor underneath it -- that is
+# precisely how a .conf-era HyDE checkout ends up on a Hyprland that no
+# longer reads .conf at all. Newest-wins is the safer default on a rolling
+# distro; the check further down verifies the pair that actually landed.
+#
+# Pin when you want reproducibility instead:
+#   HYDE_REF=v26.7.4 bash ~/setup.sh
+HYDE_REF="${HYDE_REF:-master}"
+
+if [[ ! -d "$HOME/HyDE/.git" ]]; then
+  # Not --depth 1: a shallow branch clone cannot check out an arbitrary ref.
+  git clone https://github.com/HyDE-Project/HyDE "$HOME/HyDE"
 fi
+
+# Converge an existing checkout on HYDE_REF and bring it up to date. Before
+# this, a second run silently redeployed whatever tree was cloned months ago.
+git -C "$HOME/HyDE" fetch --tags --prune origin
+git -C "$HOME/HyDE" checkout --force "$HYDE_REF"
+# Fast-forward when HYDE_REF is a branch; a no-op on a tag or SHA.
+git -C "$HOME/HyDE" pull --ff-only origin "$HYDE_REF" 2>/dev/null || true
+info "HyDE at ${HYDE_REF} ($(git -C "$HOME/HyDE" rev-parse --short HEAD))"
 
 cd "$HOME/HyDE/Scripts"
 info "Launching HyDE installer (interactive)..."
@@ -1195,6 +1262,37 @@ echo ""
 ./install.sh
 
 success "HyDE installation finished"
+
+# ─── Hyprland config-format check ────────────────────────────────────────────
+# Hyprland deprecated the hyprlang .conf format in 0.55 and removes it in
+# 0.57; HyDE answered by moving its entire config to Lua, entry point
+# ~/.local/share/hypr/hyde.lua. Arch rolls the compositor and this repo tracks
+# HyDE, so the pair that actually landed is verified rather than assumed --
+# the failure it guards against is silent, and looks like a black screen with
+# a cursor on next boot.
+CONFIG_FORMAT_WARNING=""
+_hypr_ver="$(pacman -Q hyprland 2>/dev/null | awk '{print $2}' | cut -d- -f1)"
+if [[ -z "$_hypr_ver" ]]; then
+  warn "Hyprland not installed; skipping config-format check"
+else
+  _hypr_major="$(cut -d. -f1 <<< "$_hypr_ver")"
+  _hypr_minor="$(cut -d. -f2 <<< "$_hypr_ver")"
+  _wants_lua=false
+  if [[ "$_hypr_major" =~ ^[0-9]+$ && "$_hypr_minor" =~ ^[0-9]+$ ]]; then
+    (( _hypr_major > 0 || _hypr_minor >= 55 )) && _wants_lua=true
+  fi
+
+  if $_wants_lua && [[ ! -f "$HOME/.local/share/hypr/hyde.lua" ]]; then
+    CONFIG_FORMAT_WARNING="Hyprland $_hypr_ver needs the Lua config; HyDE ($HYDE_REF) deployed no hyde.lua"
+    warn "$CONFIG_FORMAT_WARNING"
+    warn "  This HyDE checkout predates the Lua migration. Hyprland 0.57"
+    warn "  removes .conf support entirely, so this desktop will stop"
+    warn "  starting after a future 'pacman -Syu'."
+    warn "  Fix: HYDE_REF=master bash ~/setup.sh"
+  else
+    success "Hyprland $_hypr_ver matches the config format HyDE deployed"
+  fi
+fi
 
 # ─── User shell config (zinit + aliases + Starship/zoxide/fzf init) ──────────
 # HyDE sets ZDOTDIR=~/.config/zsh, so zsh sources ~/.config/zsh/.zshrc and
@@ -1284,7 +1382,11 @@ if [[ -z $WAYLAND_DISPLAY && $(tty) = /dev/tty1 ]]; then
   if command -v uwsm &>/dev/null && uwsm check may-start 2>/dev/null; then
     exec uwsm start hyprland-uwsm.desktop
   else
-    exec Hyprland
+    # HYPRLAND_CONFIG is exported by HyDE's uwsm env drop-in, which this
+    # branch skips. HyDE's entry point is hyde.lua; ~/.config/hypr/hyprland.lua
+    # is loaded *by* it and is not startable on its own. Without -c you get a
+    # bare session: black screen, cursor, nothing else.
+    exec Hyprland -c "${XDG_DATA_HOME:-$HOME/.local/share}/hypr/hyde.lua"
   fi
 fi
 ZPROFILE
@@ -1308,6 +1410,15 @@ echo "║  • Dev:             Docker + Python on host          ║"
 echo "║  • NVIDIA check:    nvidia-smi                       ║"
 echo "╚══════════════════════════════════════════════════════╝"
 echo -e "\033[0m"
+
+# Repeated here because the check runs ~200 lines earlier, behind HyDE's own
+# output. This is the last thing on screen before the reboot that would
+# otherwise come up to a black screen.
+if [[ -n "$CONFIG_FORMAT_WARNING" ]]; then
+  echo ""
+  warn "BEFORE REBOOTING: $CONFIG_FORMAT_WARNING"
+  warn "Run: HYDE_REF=master bash ~/setup.sh"
+fi
 SETUP_EOF
 
   chmod +x /mnt/home/"$USERNAME"/setup.sh

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# One stub standing in for every command the post-install script shells out to.
+# It is installed under each command's name on PATH, dispatches on $0, logs the
+# invocation to $SHIM_LOG and succeeds. The point is to let the real control
+# flow -- the guards, the seds, the heredoc writes -- run end to end without
+# installing anything.
+set -euo pipefail
+
+cmd="$(basename "$0")"
+echo "$cmd $*" >> "${SHIM_LOG:-/dev/null}"
+
+case "$cmd" in
+  pacman)
+    # The installer asks pacman which Hyprland it got, to decide whether the
+    # deployed config format still matches. Answer, so that branch runs.
+    if [[ "${1:-}" == -Q* && "${2:-}" == "hyprland" ]]; then
+      echo "hyprland ${SHIM_HYPRLAND_VERSION:-0.57.0-1}"
+    fi
+    exit 0
+    ;;
+
+  sudo)
+    # Drop the sudo and run the rest, so nested calls hit their own shims.
+    while [[ $# -gt 0 && "$1" == -* ]]; do shift; done
+    [[ $# -eq 0 ]] && exit 0
+    exec "$@"
+    ;;
+
+  git)
+    # Only `clone` has to do anything: the installer clones HyDE and then runs
+    # its installer from the checkout.
+    if [[ "${1:-}" == "clone" ]]; then
+      dest=""
+      for arg in "$@"; do
+        [[ "$arg" == "clone" || "$arg" == -* ]] && continue
+        [[ "$arg" == *://* || "$arg" == *@*:* ]] && continue
+        dest="$arg"
+      done
+      [[ -z "$dest" ]] && exit 0
+      mkdir -p "$dest"
+
+      # A HyDE checkout has to carry an install.sh, and running it has to leave
+      # behind the files the installer then edits. Anything less and the sed
+      # guards downstream would be testing nothing.
+      if [[ "$*" == *HyDE* ]]; then
+        mkdir -p "$dest/Scripts"
+        cat > "$dest/Scripts/install.sh" <<'HYDE_STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$HOME/.config/zsh" "$HOME/.config/hypr" "$HOME/.local/share/hypr"
+
+# Deploy, but never clobber a file that is already there. A stub that rewrote
+# these on every run would erase the installer's own edits between runs and
+# make the idempotency assertions pass no matter what the installer does.
+[[ -f "$HOME/.config/zsh/user.zsh" ]] || cat > "$HOME/.config/zsh/user.zsh" <<'USERZSH'
+# HyDE zsh overrides
+# HYDE_ZSH_NO_PLUGINS=1
+# unset HYDE_ZSH_PROMPT
+USERZSH
+[[ -f "$HOME/.config/zsh/.zshrc" ]] || cat > "$HOME/.config/zsh/.zshrc" <<'ZSHRC'
+# Add user configurations here
+ZSHRC
+
+# HyDE's Lua entry point. Set HYDE_STUB_NO_LUA=1 to simulate a checkout from
+# before the Lua migration, which is what the config-format check exists to
+# catch.
+if [[ -z "${HYDE_STUB_NO_LUA:-}" ]]; then
+  echo '-- hyde stub entry point' > "$HOME/.local/share/hypr/hyde.lua"
+fi
+echo "[hyde-stub] deployed"
+HYDE_STUB
+        chmod +x "$dest/Scripts/install.sh"
+      fi
+    fi
+    exit 0
+    ;;
+
+  makepkg)
+    # yay is built from the AUR by makepkg; the installer expects a yay binary
+    # to exist afterwards.
+    if [[ -n "${SHIM_BIN:-}" ]]; then
+      cp "$0" "$SHIM_BIN/yay" 2>/dev/null || true
+    fi
+    exit 0
+    ;;
+
+  *)
+    exit 0
+    ;;
+esac

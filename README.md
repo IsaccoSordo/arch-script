@@ -19,6 +19,7 @@
 - [What Gets Installed](#what-gets-installed)
 - [Post-Install Setup](#post-install-setup)
 - [Companion Scripts](#companion-scripts)
+- [Tests](#tests)
 - [Troubleshooting](#troubleshooting)
 - [Disclaimer](#disclaimer)
 - [License](#license)
@@ -153,6 +154,27 @@ chmod +x purge_fastfetch.sh
 ```
 
 Every file is backed up to `<file>.bak_nokill` before edit.
+
+## Tests
+
+Run before and after editing `install-arch.sh`:
+
+```bash
+tests/run.sh                 # everything (needs docker; ~2 min)
+SKIP_NETWORK=1 tests/run.sh  # offline subset
+tests/run.sh 50              # one suite
+```
+
+The installer is three executable layers — itself, the chroot script, and
+`~/setup.sh` — and the last two live inside quoted heredocs where `bash -n`
+and `shellcheck` see nothing but a string. The suites extract them first, so
+all three get parsed and linted. Beyond that they resolve every package name
+against live Arch repos and the AUR, assert the structural safety properties
+(prompt ordering, password handling, editor-array alignment), and run the
+303-line post-install layer twice in a container against stubbed commands to
+prove it still works and is still idempotent.
+
+Details, and what is still not covered, in [tests/README.md](tests/README.md).
 
 ## Disclaimer
 

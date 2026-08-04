@@ -1,0 +1,128 @@
+# Tests
+
+```bash
+tests/run.sh                 # everything
+tests/run.sh 10 40           # only the suites whose name contains 10 or 40
+SKIP_NETWORK=1 tests/run.sh  # offline subset
+KEEP_BUILD=1 tests/run.sh    # keep the extracted layers for inspection
+```
+
+Requires `docker` for the package and dry-run suites, and `shellcheck` (a
+local binary if you have one, otherwise the container image). Suites that
+cannot run announce themselves as skipped rather than passing quietly.
+
+## Why extraction comes first
+
+`install-arch.sh` is three executable layers, not one:
+
+| Layer | Runs | Written as |
+| :--- | :--- | :--- |
+| `install-arch.sh` | on the Arch ISO | the file itself |
+| `/mnt/root/chroot-config.sh` | inside `arch-chroot` | a `<<'CHROOT_SCRIPT'` heredoc |
+| `~/setup.sh` | as the user, after reboot | a `<<'SETUP_EOF'` heredoc |
+
+The last two are 31% of the script, and because they live in quoted heredocs
+neither `bash -n` nor `shellcheck` sees them — to those tools they are inert
+strings. A syntax error there is discovered by a user, on a fresh machine,
+after a full install and a reboot.
+
+`tests/lib/extract.sh` writes both out to real files before anything else
+runs, so every suite checks all three layers. `20-shellcheck` maps line
+numbers in the extracted files back to `install-arch.sh`, so a finding points
+at the line you actually edit.
+
+## Suites
+
+| Suite | Checks | Needs |
+| :--- | :--- | :--- |
+| `10-syntax` | `bash -n` on all layers; every heredoc delimiter is terminated | — |
+| `15-units` | `part_suffix` and `swap_mib` called directly | — |
+| `20-shellcheck` | lint on all layers, severity ≥ warning | shellcheck or docker |
+| `30-packages` | every package name is still installable | docker, network |
+| `40-invariants` | structural safety properties (below) | — |
+| `50-dryrun-setup` | runs `~/setup.sh` for real against stubbed commands | docker |
+
+### 15-units
+
+`install-arch.sh` cannot be sourced — it runs `main()` at the bottom, demands
+root and starts partitioning. `tests/lib/functions.sh` lifts a single function
+out of the file with `awk` and `eval`s it, so the pure helpers can be called
+with real arguments.
+
+Worth doing for these two because they decide the partition table:
+`swap_mib "0"` returning anything but 0 means a zero-length swap partition on
+a disk that has already been wiped. The suite also asserts that garbage
+(`8GB`, `4.5G`, `-4G`) is *rejected*, since a mis-parsed size fails after the
+wipe rather than before it.
+
+### 30-packages
+
+Extracts every literal package name handed to `pacstrap`, `pacman -S` and
+`yay -S`, then resolves each one against a synced Arch container and the AUR.
+
+"Installable" is not "exists": pacman resolves a target through `provides`, so
+a name can outlive its own package. Two already have — `nvidia-dkms` is gone
+as a package and is now provided by `nvidia-open-dkms`, and
+`libva-mesa-driver` is only a provide of `mesa`. Both still install. The suite
+reports them under a `note:` line, which is the early warning that a rename
+already happened and the provide is the only thing holding it together.
+
+### 40-invariants
+
+Properties that make the installer safe to run, asserted so an edit cannot
+quietly drop one:
+
+- `set -euo pipefail` in all three layers
+- the consent gate is invoked
+- every prompt is collected before the first destructive step, so a typo or a
+  Ctrl-C cannot leave a wiped disk and no system
+- passwords never reach the `arch-chroot` argv (argv is world-readable through
+  `/proc`), the temp file is written under `umask 077` and shredded after
+- `linux-headers` is in the pacstrap set, because `nvidia-dkms` builds a
+  module at install time
+- `EDITOR_NAMES` / `EDITOR_PKGS` / `EDITOR_CMDS` stay the same length — they
+  are indexed by the same number, and drift means you pick one editor and get
+  another
+- no `rm -rf` on a bare variable
+- no filesystem is created from an `A && mkfs.X || mkfs.Y` chain — that reads
+  as if/else but also runs `mkfs.Y` when `mkfs.X` *fails*, which on the ESP
+  means ext4 where FAT32 belongs and a machine that never boots
+- `SWAP_SIZE` is parsed *before* `wipefs`, so a typo aborts with the disk
+  intact; both firmware paths carry a no-swap layout; `mkswap` keys off
+  `SWAP_PART` being set rather than re-parsing `SWAP_SIZE`
+- no pacman hook targets `nvidia-dkms` — it is no longer a package, only a
+  provide of `nvidia-open-dkms`, and hooks match real package names, so such a
+  hook never fires (mkinitcpio's own hook already covers kernel and DKMS
+  rebuilds via path triggers)
+- `~/.config` is backed up before HyDE deploys over it
+- HyDE tracks `master` by default and the ref stays overridable
+- the installed Hyprland version is checked against the config format HyDE
+  actually deployed, and a mismatch is repeated at the end of the run
+
+### 50-dryrun-setup
+
+Runs the 303-line post-install layer end to end in a container with `pacman`,
+`yay`, `git`, `sudo` and friends replaced by stubs (`tests/shims/shim`), so
+the real control flow executes without installing anything. The `git clone`
+stub fabricates a HyDE checkout whose `install.sh` lays down the files the
+installer then edits — otherwise the `sed` guards downstream would be testing
+nothing.
+
+It runs the script **twice** and asserts the second run is a no-op: the
+guarded `.zshrc` block appears exactly once and the `EDITOR` export does not
+accumulate. Re-running after fixing one failed step is the normal way this
+script gets used.
+
+A third run uses `HYDE_STUB_NO_LUA=1` and `SHIM_HYPRLAND_VERSION=0.57.0-1` to
+fake a pre-Lua HyDE landing on a Hyprland that no longer reads `.conf`, and
+asserts the config-format check catches it, says so at the end, and warns
+rather than aborting.
+
+This is the suite that protects edits to the HyDE and Hyprland sections.
+
+## What is still not covered
+
+No suite partitions a disk, runs `pacstrap`, or boots the result. Everything
+in `main()` before `write_postinstall` is checked only by lint and by the
+invariants above. Closing that gap needs an unattended mode (the script has 33
+interactive `read` calls) plus a QEMU run against the Arch ISO.
