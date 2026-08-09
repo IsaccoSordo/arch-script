@@ -19,6 +19,7 @@ import pytest
 from arch_installer.config import Config, SecondaryDisk
 from arch_installer.plan import (
     plan_base,
+    plan_chroot,
     plan_partitions,
     plan_secondary_disks,
     plan_secondary_ownership,
@@ -28,9 +29,12 @@ from parity import (
     FAKE_NVME,
     FAKE_SATA,
     HAVE_BASH,
+    HAVE_DOCKER,
     TraceFailed,
     bash_env,
     bash_trace,
+    chroot_plan_trace,
+    chroot_trace,
     commands_only,
     plan_trace,
 )
@@ -240,6 +244,59 @@ def test_ownership_of_secondary_disks_matches(tmp_path: Path) -> None:
     )
     trace = bash_trace(["chown_secondary_disks"], tmp_path, config=bash_env(config))
     assert plan_trace(plan_secondary_ownership(config)) == commands_only(trace)
+
+
+# ── The chroot layer ────────────────────────────────────────────────────────
+
+chroot = pytest.mark.skipif(
+    not HAVE_DOCKER, reason="the chroot layer can only be traced in a container"
+)
+
+CHROOT_CASES: dict[str, Config] = {
+    "efi-nvidia": Config(disk=FAKE_NVME, efi=True, gpus=("nvidia",)),
+    "efi-hybrid": Config(disk=FAKE_NVME, efi=True, gpus=("nvidia", "intel")),
+    "efi-amd": Config(disk=FAKE_NVME, efi=True, gpus=("amd",)),
+    # No recognised GPU: a virtual machine, and the mesa fallback path.
+    "bios-none": Config(disk=FAKE_SATA, efi=False, gpus=()),
+}
+
+
+@chroot
+@pytest.mark.parametrize("case", sorted(CHROOT_CASES))
+def test_the_chroot_plan_issues_what_the_chroot_script_issues(
+    tmp_path: Path, case: str
+) -> None:
+    """145 lines that no linter has ever seen, command for command.
+
+    The bash hides these inside a quoted heredoc; the plan states them. This is
+    the first test in the repo that compares the two.
+    """
+    config = CHROOT_CASES[case]
+    plan = chroot_plan_trace(plan_chroot(config, "root-secret", "user-secret"))
+    assert plan == chroot_trace(config, tmp_path)
+
+
+@chroot
+def test_no_password_reaches_the_command_line(tmp_path: Path) -> None:
+    """/proc/<pid>/cmdline is world-readable for the life of the process.
+
+    Both sides pass the password on stdin, so `chpasswd` appears in the trace
+    with an empty argv. The bash gets there through a base64'd 0600 file it
+    shreds afterwards; the plan just puts it in `Step.stdin`.
+    """
+    config = CHROOT_CASES["efi-nvidia"]
+    trace = chroot_trace(config, tmp_path)
+    assert trace.count("chpasswd") == 2
+    assert not any(
+        secret in line for line in trace for secret in ("root-secret", "user-secret")
+    )
+
+    steps = plan_chroot(config, "root-secret", "user-secret")
+    assert not any("root-secret" in " ".join(s.argv) for s in steps)
+    assert [s.stdin for s in steps if s.argv[-1] == "chpasswd"] == [
+        "root:root-secret\n",
+        "user:user-secret\n",
+    ]
 
 
 # ── The harness: bash against bash ──────────────────────────────────────────

@@ -12,6 +12,9 @@ corresponds to a way a real install could hurt someone.
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from arch_installer.config import Config, ConfigError, SecondaryDisk
@@ -19,9 +22,12 @@ from arch_installer.plan import (
     PlanError,
     plan,
     plan_base,
+    plan_chroot,
+    plan_fstab,
     plan_partitions,
     plan_secondary_disks,
 )
+from arch_installer.run import format_plan
 from arch_installer.steps import Step
 
 LAYOUTS = [
@@ -238,17 +244,210 @@ def test_the_headers_ship_with_the_kernel() -> None:
     assert "linux" in pacstrap.argv
 
 
+def test_the_interpreter_ships_with_the_base_system() -> None:
+    """The chroot layer is Python now, and runs in the installed system.
+
+    Neither `base` nor `base-devel` pulls python, and on the ISO it arrives
+    only as a dependency of archinstall. Nothing carries it onto the disk
+    except this.
+    """
+    pacstrap = next(s for s in plan_base(LAYOUTS[0]) if s.command == "pacstrap")
+    assert "python" in pacstrap.argv
+
+
+# ── The installed system ────────────────────────────────────────────────────
+
+
+def chroot_for(config: Config) -> list[str]:
+    return [s.trace() for s in plan_chroot(config, "root-pw", "user-pw")]
+
+
+@pytest.mark.parametrize("config", LAYOUTS, ids=lambda c: f"efi={c.efi},swap={c.swap}")
+def test_everything_in_the_chroot_runs_in_the_chroot(config: Config) -> None:
+    """One `arch-chroot /mnt` short of this and the command configures the ISO.
+
+    The live system is thrown away at reboot, so a step that lands there does
+    nothing at all -- silently, and only discovered on the machine that comes
+    up unconfigured.
+    """
+    for step in plan_chroot(config, "", ""):
+        assert step.argv[:2] == ["arch-chroot", "/mnt"], step.trace()
+
+
+@pytest.mark.parametrize("config", LAYOUTS, ids=lambda c: f"efi={c.efi},swap={c.swap}")
+def test_a_bootloader_is_always_installed(config: Config) -> None:
+    """A partitioned disk with no bootloader is a machine that will not start."""
+    traces = chroot_for(config)
+    assert any("grub-install" in t for t in traces)
+    assert any("grub-mkconfig -o /boot/grub/grub.cfg" in t for t in traces)
+
+
+def test_efi_and_bios_install_grub_differently() -> None:
+    """The ESP for firmware that reads one; the boot sector for firmware that
+    does not. Getting this backwards is a machine that never boots."""
+    efi = chroot_for(Config(disk="/dev/nvme9n9", efi=True))
+    bios = chroot_for(Config(disk="/dev/sdz", efi=False))
+    assert any("--efi-directory=/boot/efi" in t for t in efi)
+    assert any("efibootmgr" in t for t in efi)
+    assert "arch-chroot /mnt grub-install /dev/sdz" in bios
+    assert not any("efibootmgr" in t for t in bios)
+
+
+def test_a_machine_with_no_recognised_gpu_still_gets_a_driver() -> None:
+    """A virtual machine reports no vendor. mesa covers virtio, vmware and qxl."""
+    traces = chroot_for(Config(disk="/dev/nvme9n9", efi=True, gpus=()))
+    assert any(t.endswith("pacman -S --noconfirm --needed mesa") for t in traces)
+
+
+def test_a_hybrid_laptop_gets_both_driver_sets() -> None:
+    """Intel iGPU plus NVIDIA dGPU is one machine that needs two driver sets."""
+    traces = chroot_for(Config(disk="/dev/nvme9n9", efi=True, gpus=("nvidia", "intel")))
+    assert any("nvidia-utils" in t for t in traces)
+    assert any("vulkan-intel" in t for t in traces)
+
+
+def test_nvidia_gets_kernel_mode_setting() -> None:
+    """Without DRM kms in the initramfs, Wayland comes up to a black screen.
+
+    The kms hook has to go with it: it loads the in-tree nouveau driver early
+    and takes the display before nvidia_drm can.
+    """
+    traces = chroot_for(Config(disk="/dev/nvme9n9", efi=True, gpus=("nvidia",)))
+    assert any(
+        "MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)" in t for t in traces
+    )
+    assert any("s/ kms//" in t for t in traces)
+    assert any("nvidia_drm.modeset=1" in t for t in traces)
+
+
+def test_no_kernel_parameters_are_added_without_nvidia() -> None:
+    """The bash left GRUB_CMDLINE_EXTRA empty and skipped the sed. So does this."""
+    traces = chroot_for(Config(disk="/dev/nvme9n9", efi=True, gpus=("amd",)))
+    assert not any("GRUB_CMDLINE" in t for t in traces)
+
+
+def test_the_user_can_use_sudo_and_the_machine_has_a_network() -> None:
+    """Both are how someone finishes the install after the first reboot."""
+    traces = chroot_for(LAYOUTS[0])
+    assert any("%wheel ALL=(ALL:ALL) ALL" in t for t in traces)
+    assert "arch-chroot /mnt systemctl enable NetworkManager" in traces
+    assert any(
+        t.startswith("arch-chroot /mnt useradd ") and "wheel" in t for t in traces
+    )
+
+
+# ── fstab ───────────────────────────────────────────────────────────────────
+
+
+FSTAB = """\
+# Static information about the filesystems.
+UUID=1111  /          ext4  rw,relatime  0 1
+UUID=2222  /boot/efi  vfat  rw,fmask=0022  0 2
+UUID=3333  /data      ext4  rw,relatime  0 2
+UUID=4444  /archive   ext4  rw,relatime,nofail  0 2
+"""
+
+
+def test_secondary_mounts_are_marked_nofail(tmp_path: Path) -> None:
+    """The sed, run for real against a real fstab.
+
+    Without `nofail` a data disk that is missing, dying or simply slower to
+    appear drops the boot into an emergency shell. With it, the machine boots
+    without the disk. The rewrite is asserted by running it rather than by
+    reading it, because a sed script is exactly the kind of thing that looks
+    right and matches nothing.
+    """
+    config = Config(
+        disk="/dev/nvme9n9",
+        efi=True,
+        secondary=(
+            SecondaryDisk(label="data", mount="/data", fs="ext4", device="/dev/sdy"),
+            SecondaryDisk(
+                label="archive",
+                mount="/archive",
+                fs="keep",
+                partition="/dev/sdx1",
+                existing_fs="ext4",
+            ),
+        ),
+    )
+    fstab = tmp_path / "fstab"
+    fstab.write_text(FSTAB, encoding="utf-8")
+
+    for step in plan_fstab(config):
+        if step.command != "sed":
+            continue
+        argv = [arg.replace("/mnt/etc/fstab", str(fstab)) for arg in step.argv]
+        subprocess.run(argv, check=True)
+
+    lines = {
+        parts[1]: parts[3]
+        for parts in (line.split() for line in fstab.read_text().splitlines())
+        if len(parts) >= 4 and not parts[0].startswith("#")
+    }
+    assert "nofail" in lines["/data"]
+    # Already had it. Adding a second one is how an fstab ends up unparseable.
+    assert lines["/archive"].count("nofail") == 1
+    # The system's own filesystems must never be optional: root not mounting
+    # is not something to boot through.
+    assert "nofail" not in lines["/"]
+    assert "nofail" not in lines["/boot/efi"]
+
+
+def test_fstab_is_generated_after_everything_is_mounted() -> None:
+    """`genfstab` writes down what is mounted, so nothing may mount after it."""
+    steps = plan(LAYOUTS[0])
+    genfstab = next(i for i, s in enumerate(steps) if s.command == "genfstab")
+    assert not any(s.command == "mount" for s in steps[genfstab:])
+
+
 # ── Secrets ─────────────────────────────────────────────────────────────────
 
 
-def test_a_plan_never_carries_a_secret_in_argv() -> None:
-    """/proc/<pid>/cmdline is world-readable, and --dry-run prints argv in full.
+SECRETS = ("s3cret-root-pw", "s3cret-user-pw")
 
-    Nothing in Phase 1 handles a password yet. The assertion is here so that
-    the first step that does has something to fail.
+
+def planned_with_passwords() -> list[Step]:
+    return plan(LAYOUTS[0], *SECRETS)
+
+
+def test_a_password_never_reaches_argv() -> None:
+    """/proc/<pid>/cmdline is world-readable for the life of the process.
+
+    Anyone logged in during the install can read it, and on a shared machine
+    that is the whole point of the file existing.
     """
-    steps: list[Step] = plan(LAYOUTS[0])
-    assert not any(s.stdin for s in steps)
-    joined = " ".join(s.trace() for s in steps)
-    for secret_ish in ("passwd", "chpasswd", "--password"):
-        assert secret_ish not in joined
+    for step in planned_with_passwords():
+        assert not any(secret in " ".join(step.argv) for secret in SECRETS)
+
+
+def test_a_password_is_never_printed() -> None:
+    """--dry-run output ends up in terminals, screenshots and bug reports."""
+    rendered = "\n".join(format_plan(planned_with_passwords()))
+    for secret in SECRETS:
+        assert secret not in rendered
+    for step in planned_with_passwords():
+        assert not any(secret in repr(step) for secret in SECRETS)
+        assert not any(secret in step.display() for secret in SECRETS)
+        assert not any(secret in step.trace() for secret in SECRETS)
+
+
+def test_the_passwords_do_reach_the_install() -> None:
+    """The other half: a test that only checks absence passes on an empty plan.
+
+    Two `chpasswd` calls, each fed on stdin, each with the password the caller
+    handed to `plan()`.
+    """
+    fed = [s.stdin for s in planned_with_passwords() if s.argv[-1] == "chpasswd"]
+    assert fed == ["root:s3cret-root-pw\n", "user:s3cret-user-pw\n"]
+
+
+def test_a_password_is_not_a_config_field() -> None:
+    """A Config is printed, written to a file, and committed next to fixtures.
+
+    Passwords are arguments to `plan()` instead, which is what keeps them out
+    of all three.
+    """
+    assert not any(
+        "pass" in name or "secret" in name for name in Config.__dataclass_fields__
+    )

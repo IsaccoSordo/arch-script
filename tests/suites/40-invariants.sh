@@ -60,6 +60,17 @@ if grep -qE 'nvidia-dkms' "$BUILD/chroot-config.sh"; then
     'linux-headers' "$SRC"
 fi
 
+# The chroot layer is being ported to Python and runs in the installed system,
+# not on the ISO. Neither `base` nor `base-devel` pulls python, so nothing else
+# carries it onto the disk.
+pacstrap_set=$(sed -n '/^  pacstrap -K \/mnt/,/^$/p' "$SRC")
+if grep -qw 'python' <<< "$pacstrap_set"; then
+  pass "python is in the pacstrap set (the chroot layer needs an interpreter)"
+else
+  fail "python is in the pacstrap set (the chroot layer needs an interpreter)" \
+    "$pacstrap_set"
+fi
+
 # ── Editor picker ────────────────────────────────────────────────────────────
 # The three arrays are indexed by the same number. If they drift out of sync
 # the user picks one editor and gets another, or the shell's EDITOR points at

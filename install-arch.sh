@@ -621,12 +621,16 @@ install_base() {
   # Clear package cache to avoid stale packages
   pacman -Scc --noconfirm
 
-  # linux-headers is REQUIRED for nvidia-dkms to build
+  # linux-headers is REQUIRED for nvidia-dkms to build.
+  #
+  # python is REQUIRED too, and neither base nor base-devel pulls it: the
+  # layer that runs inside arch-chroot is being ported to Python, and it runs
+  # in the installed system, not on the ISO.
   pacstrap -K /mnt \
     base base-devel linux linux-firmware linux-headers \
     networkmanager \
     git curl wget \
-    zsh
+    zsh python
 
   success "Base installed"
 }

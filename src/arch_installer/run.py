@@ -23,19 +23,22 @@ class StepFailed(RuntimeError):
 
 
 def format_plan(steps: Iterable[Step]) -> list[str]:
-    """Render a plan for ``--dry-run``.
+    """Render a plan for ``--dry-run``, for a person to read.
 
-    The reason is a comment line and the command is not: drop every line
-    starting with ``#`` and what remains is exactly the golden-trace format
-    tests/shims/shim writes, so a plan can be diffed against a traced run of
-    the bash without parsing prose. `Step.stdin` is deliberately never shown --
-    it is where passwords live.
+    Shell-quoted, redirections included, so a line can be pasted into a
+    terminal and mean the same thing. The reason above each command is a `#`
+    comment, which is also what makes the output greppable.
+
+    Not the format tests/test_parity.py diffs against -- that is `Step.trace()`,
+    which matches the shim's log byte for byte and is reached through the plan
+    rather than through this. `Step.stdin` appears in neither: it is where
+    passwords live, and what a file write contains belongs in `why`.
     """
     lines: list[str] = []
     for step in steps:
         mark = "  [DESTRUCTIVE]" if step.destructive else ""
         lines.append(f"# {step.why}{mark}")
-        lines.append(step.trace())
+        lines.append(step.display())
     return lines
 
 
@@ -52,12 +55,26 @@ def execute(steps: Iterable[Step], *, dry_run: bool = False) -> None:
             continue
 
         print(f"[•] {step.why}", file=sys.stderr)
-        completed = subprocess.run(
-            step.argv,
-            input=step.stdin,
-            text=True,
-            check=False,
-        )
+        if step.stdout_append is None:
+            completed = subprocess.run(
+                step.argv,
+                input=step.stdin,
+                text=True,
+                check=False,
+            )
+        else:
+            # Opened in append mode and handed straight to the child, which is
+            # what `>>` means. Doing it here rather than capturing and writing
+            # keeps the output streaming and the file locked for as long as the
+            # command runs.
+            with Path(step.stdout_append).open("a", encoding="utf-8") as sink:
+                completed = subprocess.run(
+                    step.argv,
+                    input=step.stdin,
+                    text=True,
+                    stdout=sink,
+                    check=False,
+                )
         if completed.returncode != 0:
             raise StepFailed(
                 f"{step.display()} exited {completed.returncode} while trying to: "
@@ -172,6 +189,23 @@ def mounted_from(disk: str) -> tuple[str, ...]:
 def is_mounted(partition: str) -> bool:
     """Whether a partition is mounted anywhere right now."""
     return bool(capture(["findmnt", "-n", partition]))
+
+
+def gpu_vendors() -> tuple[str, ...]:
+    """Which GPU vendors have a display device on the PCI bus.
+
+    More than one is normal: a laptop with an Intel iGPU and an NVIDIA dGPU
+    needs both driver sets. None is also normal -- a virtual machine -- and is
+    what the mesa fallback exists for. Vendor IDs: 10de NVIDIA, 1002 AMD,
+    8086 Intel.
+    """
+    ids = {"nvidia": "10de", "amd": "1002", "intel": "8086"}
+    found = []
+    for vendor, pci_id in ids.items():
+        output = capture(["lspci", "-d", f"{pci_id}:"]).lower()
+        if any(kind in output for kind in ("vga", "3d", "display")):
+            found.append(vendor)
+    return tuple(found)
 
 
 def keymaps() -> list[str]:

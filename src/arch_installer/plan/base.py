@@ -14,8 +14,11 @@ from arch_installer.steps import Step
 # depend on the filesystem, and the whole package is arranged around it not
 # doing that.
 _DATA = Path(__file__).resolve().parent.parent / "data" / "packages.toml"
-_PACKAGES: dict[str, Any] = tomllib.loads(_DATA.read_text(encoding="utf-8"))
-PACSTRAP_SET: list[str] = list(_PACKAGES["sets"]["pacstrap"])
+_TABLE: dict[str, Any] = tomllib.loads(_DATA.read_text(encoding="utf-8"))
+PACKAGES: dict[str, list[str]] = {
+    name: list(names) for name, names in _TABLE["sets"].items()
+}
+PACSTRAP_SET: list[str] = PACKAGES["pacstrap"]
 
 # Neighbours first, and rate-sorted: a mirror list picked by latency is the
 # difference between a ten-minute install and an hour of it. Not in `Config`

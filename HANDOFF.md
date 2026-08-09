@@ -1,13 +1,14 @@
 # Handoff: migrating `install-arch.sh` to Python
 
-Status: **Phase 1 landed.** `install-arch.sh` up to `install_base` has a Python
-plan behind it, proven command-for-command against the bash. The bash is still
-what runs an install: `configure_system` onward has not moved, so the Python
-refuses to execute and only prints. Next up is Phase 2.
+Status: **Phase 2 landed.** `install-arch.sh` has a Python plan behind it as far
+as `configure_system` — a system that boots, proven command-for-command against
+the bash, including the 145 lines no linter has ever seen. The bash is still
+what runs an install: `write_postinstall` and the desktop it deploys have not
+moved, so the Python refuses to execute and only prints. Next up is Phase 3.
 
 ## Start here
 
-Read in this order, then begin Phase 2:
+Read in this order, then begin Phase 3:
 
 1. [tests/README.md](tests/README.md) — why the script is three layers, and
    which safety properties exist. Non-negotiable context.
@@ -102,12 +103,12 @@ src/arch_installer/
   plan/
     disk.py          partitioning, filesystems, secondary disks      ✅
     base.py          pacstrap, mirrors, keyring                      ✅
-    chroot.py        replaces the CHROOT_SCRIPT heredoc              Phase 2
+    chroot.py        replaces the CHROOT_SCRIPT heredoc              ✅
     post.py          replaces the SETUP_EOF heredoc                  Phase 3
   steps.py           Step dataclass                                  ✅
   run.py             subprocess, and every read of the machine       ✅
   data/
-    packages.toml    every package name, as data       pacstrap set only
+    packages.toml    every package name, as data     pacstrap + drivers
 tests/
   test_parity.py     the plan, diffed against a trace of the bash
   test_invariants.py the safety properties, asserted against the plan
@@ -166,9 +167,19 @@ its `Config` and plans from data, so `parity.commands_only()` drops them before
 comparing. That relocation is the port, not a discrepancy in it — everything
 that *changes* something still has to match exactly.
 
-Layer 1's commands are shimmed. Layers 2 and 3 write to `/mnt` before they run
-anything, so tracing them needs the container `50-dryrun-setup` already uses;
-the shims are there, the driver is not.
+Layer 1 traces on the host. Layer 2 cannot: every line of it writes to `/etc`
+of the system it is configuring, so as a normal user the first redirection
+fails and `set -e` ends the run. `parity.chroot_trace()` runs it in the same
+`archlinux:base` container `50-dryrun-setup` uses, with the same shims, and
+returns the same kind of list. Layer 3 will use it too.
+
+Two adjustments before a layer-2 diff, both of them the port rather than a
+discrepancy in it. The `arch-chroot /mnt` prefix comes off the plan, because
+the bash was already inside the chroot by the time the shim saw anything — it
+wrote a script and entered once, where the plan enters per step. And `tee`
+steps are dropped: they are file writes, the bash writes files with shell
+redirections, and `echo x > /etc/f` spawns nothing for a shim to see. What is
+written is asserted directly instead.
 
 ## Phases
 
@@ -234,26 +245,48 @@ Three decisions worth knowing about:
   is gone, so answering "no" there leaves someone with neither their data nor a
   system. Same wording, earlier.
 
-### Phase 2 — chroot layer (`install-arch.sh:850-1048`)
+### Phase 2 — chroot layer (`install-arch.sh:850-1048`) ✅
 
-`configure_system` and the heredoc it writes. Runs inside `arch-chroot`, so the
-target system needs an interpreter: add `python` to `data/packages.toml`'s
-pacstrap set in the same PR — `base` and `base-devel` do not pull it.
+`configure_system` and the 145-line heredoc it wrote — the block that no
+linter had ever seen, because to `bash -n` and shellcheck it was a string.
 
-Three things Phase 1 left on the doorstep:
+- ✅ [plan/chroot.py](src/arch_installer/plan/chroot.py) — every line of it, as
+  ordinary steps that happen to start with `arch-chroot /mnt`
+- ✅ `python` in the pacstrap set, on both sides, asserted by both suites
+- ✅ GPU driver sets, grub sets → `data/packages.toml`
+- ✅ `plan_secondary_ownership` wired into `plan()`, in `main()`'s position
+- ✅ Passwords through `Step.stdin`
 
-- `plan_secondary_ownership` exists, is parity-checked, and is not in `plan()`
-  yet. It chowns inside the installed system, so it cannot run until there is
-  one. Wire it in `main()`'s position, after `configure_system`.
-- The fstab `nofail` rewrite is a file edit, not a command. Either give `Step`
-  a file-write variant or shell it out; whichever, the parity trace has to keep
-  seeing it.
-- Passwords: through `Step.stdin`, never argv.
-  `tests/test_invariants.py::test_a_plan_never_carries_a_secret_in_argv` is
-  already there waiting to fail.
+Acceptance: parity trace matches across EFI/BIOS × NVIDIA/hybrid/AMD/none;
+`python` present in the pacstrap invariant test on both sides; `--dry-run`
+covers an install through to a system that boots. **Met.**
 
-Acceptance: parity trace matches; `python` present in the pacstrap invariant
-test; `--dry-run` covers an install through to the chroot.
+Four decisions worth knowing about:
+
+- **No script is written into the target any more.** The bash wrote
+  `/mnt/root/chroot-config.sh`, ran it, and deleted it. The plan enters the
+  chroot once per step instead, which costs a bind-mount cycle each time and
+  buys a plan where every one of those 145 lines is visible, printable and
+  diffable. `chmod`, the temp script and its removal are simply gone.
+- **The password file is gone with it.** The bash could not pipe a password
+  into a chroot from outside, so it base64'd both into `/mnt/root/.pw_tmp`
+  under `umask 077`, sourced it inside, and `shred`ed it after. A step that
+  carries its own stdin needs none of that: `arch-chroot /mnt chpasswd` with
+  the secret on stdin. Two invariants in `40-invariants` — the umask and the
+  shred — describe a file that no longer exists, and stay only as long as the
+  bash does.
+- **File writes are `tee`.** `echo x > /etc/f` is a shell redirection, not a
+  command, and nothing can trace it. `tee` keeps every step one argv, and the
+  content goes in `why`, where a reviewer reading `--dry-run` will see it.
+  The one place that could not be said as an argv is `genfstab -U /mnt >>
+  /mnt/etc/fstab`, which is a pipeline; `Step.stdout_append` exists for it and
+  for nothing else.
+- **The fstab rewrite is a `sed`, tested by running it.** The bash rebuilt
+  fstab line by line in shell. A guarded sed per secondary mount does the same
+  and stays an argv;
+  `tests/test_invariants.py::test_secondary_mounts_are_marked_nofail` runs it
+  against a real fstab and checks that `/` and `/boot/efi` are untouched and
+  that a mount which already had `nofail` does not collect a second one.
 
 ### Phase 3 — post-install layer (`install-arch.sh:1053-1560`, 507 lines)
 
@@ -268,6 +301,21 @@ dotfile writes — data wearing code's clothes. Split it:
 
 The idempotency guarantee that `50-dryrun-setup` asserts — run twice, second
 run is a no-op — is a property of this layer and must survive verbatim.
+
+What Phase 2 leaves for it:
+
+- `parity.chroot_trace()` runs an extracted layer in a container and returns
+  its argv trace. Layer 3 is the other thing it was built for; the shims it
+  needs are already in `tests/shims/shim`, from `50-dryrun-setup`.
+- This layer runs *as the user, after a reboot*, so it is the first one where a
+  plan is executed by something other than the installer. Decide early whether
+  `~/setup.sh` becomes a Python entry point on the target or stays a generated
+  script — the pacstrap set already carries `python` either way.
+- The idempotency guards are `grep -q` on files that may not exist yet, which
+  is a read of the machine mid-run. It cannot move into `Config`: the file this
+  layer checks is written by the run before it. Expect to relax the
+  no-observation rule here, deliberately and in writing, rather than by
+  accident.
 
 Acceptance: parity trace matches across all four existing dry-run scenarios
 (no wheel, wheel present, pre-Lua HyDE, second run).

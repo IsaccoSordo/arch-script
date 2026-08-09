@@ -19,9 +19,16 @@ class Step:
     argv: list[str]
     why: str
     destructive: bool = False
-    # Secrets go here, never into argv: /proc/<pid>/cmdline is world-readable
-    # and --dry-run prints argv in full. Nothing ever prints this field.
+    # What the command reads on stdin. Never printed, by anything: this is
+    # where passwords go, because /proc/<pid>/cmdline is world-readable and
+    # --dry-run prints argv in full. File contents travel here too -- what is
+    # being written belongs in `why`, where a reviewer will actually see it.
     stdin: str | None = field(default=None, repr=False)
+    # Append the command's stdout to this file. There is exactly one thing in
+    # the installer that cannot be said any other way -- `genfstab -U /mnt >>
+    # /mnt/etc/fstab` is a pipeline, not an argv -- and inventing a second kind
+    # of Step for it would cost more than this field does.
+    stdout_append: str | None = None
 
     def __post_init__(self) -> None:
         if not self.argv:
@@ -49,5 +56,10 @@ class Step:
         return " ".join([self.command, *self.argv[1:]])
 
     def display(self) -> str:
-        """Shell-quoted form, for humans reading --dry-run."""
-        return shlex.join(self.argv)
+        """Shell-quoted form, for humans reading --dry-run.
+
+        The redirection is shown because a reader needs it to understand what
+        the command does. `stdin` is not, because that is where passwords are.
+        """
+        shown = shlex.join(self.argv)
+        return f"{shown} >> {self.stdout_append}" if self.stdout_append else shown

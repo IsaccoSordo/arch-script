@@ -8,11 +8,11 @@ rather than best-effort.
 The corollary is the constraint that shapes the whole package: no step may
 depend on the observed result of an earlier one. Where the bash inspected the
 machine mid-run -- the filesystem already on a partition, what is mounted from
-a disk -- that reading moves into building the `Config`, and the answer arrives
-here as data.
+a disk, which GPUs are on the bus -- that reading moves into building the
+`Config`, and the answer arrives here as data.
 
-Coverage: `install-arch.sh` up to `install_base`. `configure_system` onward
-still lives in the bash; see HANDOFF.md.
+Coverage: `install-arch.sh` up to and including `configure_system`.
+`write_postinstall` and the layer it writes are still bash; see HANDOFF.md.
 """
 
 from __future__ import annotations
@@ -20,7 +20,8 @@ from __future__ import annotations
 from arch_installer.config import Config
 from arch_installer.steps import Step
 
-from .base import plan_base
+from .base import PACKAGES, plan_base
+from .chroot import plan_chroot, plan_fstab
 from .disk import (
     PlanError,
     part_suffix,
@@ -31,10 +32,13 @@ from .disk import (
 )
 
 __all__ = [
+    "PACKAGES",
     "PlanError",
     "part_suffix",
     "plan",
     "plan_base",
+    "plan_chroot",
+    "plan_fstab",
     "plan_partitions",
     "plan_secondary_disks",
     "plan_secondary_ownership",
@@ -42,19 +46,27 @@ __all__ = [
 ]
 
 
-def plan(config: Config) -> list[Step]:
+def plan(
+    config: Config, root_password: str = "", user_password: str = ""
+) -> list[Step]:
     """The ordered plan for one install, as far as it has been ported.
 
-    The order is `main()`'s and is load-bearing: the primary disk is
-    partitioned and mounted at /mnt before secondary disks are mounted beneath
-    it, and both happen before pacstrap writes anything.
+    The order is `main()`'s, and every part of it is load-bearing: the primary
+    disk is partitioned and mounted at /mnt before secondary disks are mounted
+    beneath it; fstab is generated after everything is mounted, because
+    `genfstab` reads what is mounted; and ownership of the secondary disks is
+    set last, because `chown` runs inside a system that has to exist first.
 
-    `plan_secondary_ownership` is deliberately absent. It runs `chown` inside
-    the installed system, so it cannot be issued until `configure_system` has
-    made one -- it joins this list in Phase 2, in `main()`'s position.
+    The passwords are arguments rather than `Config` fields on purpose. A
+    Config is printed by --dry-run, written to a file for --unattended and
+    committed next to a QEMU fixture; these go straight into `Step.stdin`,
+    which nothing prints.
     """
     return [
         *plan_partitions(config),
         *plan_secondary_disks(config),
         *plan_base(config),
+        *plan_fstab(config),
+        *plan_chroot(config, root_password, user_password),
+        *plan_secondary_ownership(config),
     ]

@@ -13,8 +13,10 @@ Requires `docker` for the package and dry-run suites, and `shellcheck` (a
 local binary if you have one, otherwise the container image). Suites that
 cannot run announce themselves as skipped rather than passing quietly.
 
-`pytest` needs neither: it runs against the bash under shims, with no disk, no
-root and no container. See [Parity](#parity-bash-against-python) below.
+`pytest` needs neither for most of what it does: it runs the bash under shims
+with no disk, no root and no container. The exception is the chroot layer,
+which writes to `/etc` on the first line and so has to run in one. Those tests
+skip when docker is absent. See [Parity](#parity-bash-against-python) below.
 
 ## Why extraction comes first
 
@@ -184,10 +186,24 @@ that *changes* something still has to match exactly.
 grepped out of the source — a grep proves a line exists, the plan shows what
 would actually run.
 
-It runs with no disk, no root and no container, which is only safe because it
-cannot reach a real device: the harness refuses a `DISK` that is a block
+Layer 1 runs with no disk, no root and no container, which is only safe because
+it cannot reach a real device: the harness refuses a `DISK` that is a block
 device, refuses to run as root without `TRACE_ALLOW_ROOT=1`, and the fake
 `/dev/nvme9n9` and `/dev/sdz` parse like real disks while resolving to nothing.
+
+The chroot layer is different. Every line of it writes to `/etc` of the system
+it is configuring, so as a normal user the first redirection fails and `set -e`
+ends the run before anything is traced. `parity.chroot_trace()` runs it in the
+same `archlinux:base` container `50-dryrun-setup` uses. Those 145 lines had
+never been checked by anything before — to `bash -n` and shellcheck they were a
+string inside a quoted heredoc.
+
+Two more asymmetries there, for the same reason as the queries. The plan's
+`arch-chroot /mnt` prefix comes off before comparing, because the bash entered
+the chroot once and ran a script inside it where the plan enters per step. And
+file writes are dropped: the bash writes files with shell redirections, and
+`echo x > /etc/f` spawns nothing a shim can see. What gets written is asserted
+directly instead, in `tests/test_invariants.py`.
 
 `tests/test_layering.py` and `tests/test_stdlib_only.py` assert the two rules
 the port cannot be allowed to lose: `input()` only in `prompts.py`,

@@ -14,10 +14,32 @@ PLAN = [
 
 
 def test_a_plan_renders_as_comments_and_commands() -> None:
-    """Drop the `#` lines and what is left is a golden trace, verbatim."""
+    """A reason, then the command it explains, then the next."""
     lines = format_plan(PLAN)
     commands = [line for line in lines if not line.startswith("#")]
     assert commands == ["wipefs -af /dev/sdz", "mkfs.ext4 -F -L arch /dev/sdz1"]
+
+
+def test_a_redirection_is_shown() -> None:
+    """`genfstab -U /mnt` alone reads as a no-op; the point is where it goes."""
+    step = Step(
+        argv=["genfstab", "-U", "/mnt"],
+        why="Record the mounted filesystems",
+        stdout_append="/mnt/etc/fstab",
+    )
+    assert step.display() == "genfstab -U /mnt >> /mnt/etc/fstab"
+    # ...and stays out of the trace, which is compared against a shim log, and
+    # the shim sees an argv rather than a shell.
+    assert step.trace() == "genfstab -U /mnt"
+
+
+def test_a_command_is_rendered_so_it_can_be_pasted() -> None:
+    """Half the plan is sed scripts. Unquoted, they are a different program."""
+    step = Step(
+        argv=["sed", "-i", "s/^#Color/Color/", "/etc/pacman.conf"],
+        why="Colour pacman's output",
+    )
+    assert step.display() == "sed -i 's/^#Color/Color/' /etc/pacman.conf"
 
 
 def test_destructive_steps_are_marked() -> None:

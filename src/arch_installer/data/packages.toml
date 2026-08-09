@@ -6,9 +6,8 @@
 # and survive only as a `provides`, which is exactly what `nvidia-dkms` did --
 # so this list going stale is a question of when.
 #
-# Only the pacstrap set lives here so far. The chroot and post-install sets
-# arrive with Phases 2 and 3; until then they are still literals in
-# install-arch.sh.
+# The post-install sets arrive with Phase 3; until then they are still literals
+# in install-arch.sh.
 
 [sets]
 # What lands on the disk before the first boot.
@@ -16,6 +15,9 @@
 # linux-headers is not optional: nvidia-dkms builds a kernel module at install
 # time, and without the headers already present that build fails inside the
 # chroot, on a machine that then has no GPU driver at all.
+#
+# python is not optional either, and not implied: `base` and `base-devel` do
+# not pull it, and the layer that runs inside arch-chroot is Python now.
 pacstrap = [
   "base",
   "base-devel",
@@ -27,4 +29,46 @@ pacstrap = [
   "curl",
   "wget",
   "zsh",
+  "python",
 ]
+
+# ── GPU drivers ─────────────────────────────────────────────────────────────
+# One set per vendor, and they are not exclusive: a hybrid laptop installs both
+# the Intel and the NVIDIA set.
+
+# nvidia-dkms is a provide of nvidia-open-dkms, not a package -- Arch dropped
+# the proprietary module packages. It still installs, and 30-packages reports
+# it under `note:` so the day the provide goes away is not a surprise.
+nvidia = [
+  "nvidia-dkms",
+  "nvidia-utils",
+  "lib32-nvidia-utils",
+  "nvidia-settings",
+  "libva-nvidia-driver",
+]
+
+amd = [
+  "mesa",
+  "lib32-mesa",
+  "vulkan-radeon",
+  "lib32-vulkan-radeon",
+  "xf86-video-amdgpu",
+]
+
+# intel-media-driver is VA-API hardware video decode, Gen 8 and later.
+intel = [
+  "mesa",
+  "lib32-mesa",
+  "vulkan-intel",
+  "lib32-vulkan-intel",
+  "intel-media-driver",
+]
+
+# No recognised GPU: a virtual machine, or hardware nothing above matches. mesa
+# covers virtio, vmware and qxl, and provides libva-mesa-driver, which stopped
+# being a package of its own.
+fallback = ["mesa"]
+
+# ── Bootloader ──────────────────────────────────────────────────────────────
+grub_efi = ["grub", "efibootmgr"]
+grub_bios = ["grub"]

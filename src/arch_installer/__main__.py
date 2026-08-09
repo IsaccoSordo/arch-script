@@ -5,9 +5,11 @@ a plan, then -- and only then -- anything that touches a disk.
 
     consent → answers → Config → plan() → review → execute()
 
-Phase 1 has moved `install-arch.sh` up to `install_base` across. Everything
-from `configure_system` onward is still bash, so this refuses to execute for
-real; `--dry-run` prints exactly what it would issue. See HANDOFF.md.
+Phases 1 and 2 have moved `install-arch.sh` across as far as
+`configure_system`, which is a system that boots. What is missing is
+`write_postinstall` and the desktop it deploys, so this still refuses to
+execute for real; `--dry-run` prints exactly what it would issue. See
+HANDOFF.md.
 """
 
 # This module runs before the interpreter has been checked, so it stays
@@ -35,8 +37,8 @@ MIN_PYTHON = (3, 11)
 PYTHON_FIX = "install it with: pacman -Sy python"
 
 NOT_PORTED = (
-    "arch-installer cannot complete an install yet: everything from "
-    "configure_system onward still lives in install-arch.sh.\n"
+    "arch-installer cannot complete an install yet: the post-install layer "
+    "(~/setup.sh, the HyDE desktop) still lives in install-arch.sh.\n"
     "Run ./install-arch.sh for a real install, or --dry-run to see the plan "
     "for the part that has been ported. See HANDOFF.md."
 )
@@ -84,16 +86,16 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def collect() -> Config:
-    """Ask every question, and return the `Config` the answers describe.
+def collect() -> tuple[Config, str, str]:
+    """Ask every question, and return the answers: a `Config` and two passwords.
 
     Every prompt happens here, before a plan exists and long before one runs.
     That ordering is the invariant the bash protected by hand: a typo or a
     Ctrl-C must not be able to leave a wiped disk and no system.
 
-    Passwords are the exception, and only until Phase 2: nothing ported so far
-    consumes one, and asking for a secret in order to discard it is worse than
-    asking later. `prompts.collect_passwords` is written and waiting.
+    The passwords come back separately because they must not be part of the
+    `Config` -- which gets printed, saved and committed -- and go from here
+    straight into the `Step.stdin` of the two `chpasswd` calls.
     """
     from . import prompts, run
     from .config import Config
@@ -109,6 +111,7 @@ def collect() -> Config:
     secondary = prompts.select_secondary_disks(disks, disk, live, partitions, info)
 
     identity = prompts.collect_identity(run.keymaps(), run.timezones())
+    root_password, user_password = prompts.collect_passwords(identity["username"])
 
     # Both wipe confirmations, up front. The bash asks the second one halfway
     # through, by which time the primary disk is already gone -- so "no" there
@@ -119,15 +122,18 @@ def collect() -> Config:
             prompts.confirm_secondary_wipe(entry.device)
 
     # The last machine readings, taken once the targets are known: what is on a
-    # partition being kept, and what the live system has mounted from a disk
-    # about to be wiped. After this line, nothing looks at the machine again.
-    return Config(
+    # partition being kept, what the live system has mounted from a disk about
+    # to be wiped, and which GPUs need drivers. After this line, nothing looks
+    # at the machine again.
+    config = Config(
         disk=disk,
         efi=run.is_efi(),
         root_label=root_label,
         secondary=tuple(_observe(entry) for entry in secondary),
+        gpus=run.gpu_vendors(),
         **identity,
     )
+    return config, root_password, user_password
 
 
 def _observe(entry: SecondaryDisk) -> SecondaryDisk:
@@ -173,7 +179,13 @@ def main(argv: list[str] | None = None) -> int:
     # or whatever is reading the exit code: 2 is "you asked wrongly", 1 is
     # "the answer was no, or the answers do not describe an install".
     try:
-        config = load(Path(args.config)) if args.config else collect()
+        if args.config:
+            # A config file carries no passwords, and never will. An unattended
+            # run plans the whole install and stops short of the two chpasswd
+            # steps having anything to say.
+            config, root_password, user_password = load(Path(args.config)), "", ""
+        else:
+            config, root_password, user_password = collect()
     except ConfigError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -182,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        steps = plan(config)
+        steps = plan(config, root_password, user_password)
     except PlanError as exc:
         print(exc, file=sys.stderr)
         return 1

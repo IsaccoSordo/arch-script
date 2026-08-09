@@ -25,6 +25,11 @@ DEFAULT_ROOT_LABEL = "arch"
 
 FILESYSTEMS = ("ext4", "btrfs", "keep")
 
+# GPU vendors the installer has a driver set for. More than one is normal on a
+# hybrid laptop; none is normal in a virtual machine, and is what the mesa
+# fallback covers.
+GPU_VENDORS = ("nvidia", "amd", "intel")
+
 # Paths a secondary disk may not be mounted at. The installer chowns each
 # secondary mount point to the user it creates; pointing one at /usr or /etc
 # would hand the system to a normal account. /mnt is absent on purpose -- it is
@@ -151,6 +156,9 @@ class Config:
     swap: str = DEFAULT_SWAP
     root_label: str = DEFAULT_ROOT_LABEL
     secondary: tuple[SecondaryDisk, ...] = ()
+    # Read from the PCI bus while this Config is built. Empty means no
+    # recognised GPU, which is a virtual machine and gets mesa.
+    gpus: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # A TOML file is untyped input from outside the program, so the types
@@ -158,7 +166,7 @@ class Config:
         # the call sites; it does not see the file.
         for name in _field_names(Config):
             value = getattr(self, name)
-            if name in ("efi", "secondary"):
+            if name in ("efi", "secondary", "gpus"):
                 continue
             if not isinstance(value, str):
                 raise ConfigError(
@@ -172,6 +180,12 @@ class Config:
         if not self.disk.startswith("/dev/"):
             raise ConfigError(
                 f'disk = "{self.disk}": expected a device path, as in "/dev/nvme0n1"'
+            )
+        unknown = sorted(set(self.gpus) - set(GPU_VENDORS))
+        if unknown:
+            raise ConfigError(
+                f"gpus = {list(self.gpus)}: {', '.join(unknown)} has no driver set; "
+                f"use any of {', '.join(GPU_VENDORS)}, or leave it empty for mesa"
             )
 
 
@@ -203,6 +217,10 @@ def loads(text: str, *, where: str = "<string>") -> Config:
             "[[secondary]] sections"
         )
     _reject_unknown(table, Config, where)
+    # TOML has no tuple, and a Config that can be mutated after it is built is
+    # a Config that cannot be replayed.
+    if "gpus" in table:
+        table["gpus"] = tuple(table["gpus"])
 
     secondary: list[SecondaryDisk] = []
     for index, entry in enumerate(secondary_tables, start=1):
