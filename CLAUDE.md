@@ -10,79 +10,66 @@ filesystem path as high-risk, and never make one without a corresponding test.
 
 | Path | What |
 | :--- | :--- |
-| [install-arch.sh](install-arch.sh) | The installer, and still the one that runs. Three executable layers — see [tests/README.md](tests/README.md) |
-| [src/arch_installer/](src/arch_installer/) | The port. Plans layer 1; refuses to execute until Phase 3 |
-| [purge_fastfetch.sh](purge_fastfetch.sh) | Unrelated utility |
-| [tests/](tests/) | Suites, shims, extraction and parity harnesses |
-| [HANDOFF.md](HANDOFF.md) | The port's phase plan and current status |
+| [src/arch_installer/](src/arch_installer/) | The installer |
+| [plan/](src/arch_installer/plan/) | `Config` in, `list[Step]` out. Pure |
+| [run.py](src/arch_installer/run.py) | The only module that spawns a process, or reads the machine |
+| [prompts.py](src/arch_installer/prompts.py) | The only module that calls `input()` |
+| [data/](src/arch_installer/data/) | Package names and dotfile bodies, as data |
+| [tests/](tests/) | See [tests/README.md](tests/README.md) |
 | [docs/python-style.md](docs/python-style.md) | Style rules that tooling cannot enforce |
 
 ## Commands
 
 ```bash
-tests/run.sh                  # everything; needs docker + shellcheck
-tests/run.sh 10 40            # only suites matching 10 or 40
-SKIP_NETWORK=1 tests/run.sh   # offline subset
-KEEP_BUILD=1 tests/run.sh     # keep extracted layers for inspection
-
 ruff check . && ruff format --check . && mypy && pytest
+
 pytest -m qemu                # a real install in a VM; slow, excluded above
+SKIP_NETWORK=1 pytest         # skips the package-resolution test
+PYTHONPATH=src python3 -m arch_installer --dry-run --config install.toml
 ```
 
-Config for all four Python tools is in [pyproject.toml](pyproject.toml). They
-are dev dependencies (`pip install '.[dev]'`) and nothing shipped imports them.
+Config for all four tools is in [pyproject.toml](pyproject.toml). They are dev
+dependencies (`pip install '.[dev]'`) and nothing shipped imports them.
 
 ## Working here
 
 **Read [tests/README.md](tests/README.md) before editing the installer.** It
-explains why the script is three layers, why extraction runs before every suite,
-and what each safety invariant protects against. Most non-obvious constraints in
-this repo are documented there rather than at the call site.
+explains what each safety invariant protects against. Most non-obvious
+constraints in this repo are documented there rather than at the call site.
 
-**Bash edits only reach two of the three layers.** Layers 2 and 3 live in quoted
-heredocs, invisible to `bash -n` and shellcheck. Run `tests/run.sh 10 20` after
-touching either — nothing else will catch a syntax error there before a user
-does, on a fresh machine, after a reboot.
+**The plan is data, and it is pure.** `plan()` turns a `Config` into a list of
+`Step`s and does nothing else: no subprocess, no filesystem, no clock, no
+prompting. That is what buys `--dry-run`, unattended installs, and tests that
+assert the destructive path with no disk attached. Breaking it takes all three
+away, so it outranks convenience.
+
+**No step may depend on the result of an earlier one.** Where the machine has
+to be read — which disks exist, what filesystem is on a partition, which GPUs
+are on the bus — that read belongs in `run.py` and its answer in `Config`,
+before planning starts. Reaching for a mid-plan lookup means information is
+missing from `Config`.
+
+The post-install layer is the one exception, and it is explicit: which Hyprland
+landed cannot be known until HyDE's installer has run. That layer is a sequence
+of stages with an `Observed` between them, and every mid-run read is a named
+field on it rather than a call buried in a branch. Do not widen this.
 
 **Prompt before you wipe.** Every value the installer needs is collected before
 the first destructive step, so a typo or a Ctrl-C cannot leave a wiped disk and
-no system. `40-invariants` asserts this. Do not add a prompt after
-`partition_disk`.
+no system. `tests/test_invariants.py` asserts this. Do not add a prompt to a
+plan or to `run.py`.
+
+**Secrets never reach argv.** `/proc/<pid>/cmdline` is world-readable and
+`--dry-run` prints argv in full, so passwords go through `Step.stdin`, which
+nothing prints. They are not `Config` fields — a `Config` gets printed, written
+to a file, and committed next to a fixture.
 
 **Package names are load-bearing and Arch is rolling.** A name can be renamed
 upstream and survive only as a `provides` — `nvidia-dkms` and
-`libva-mesa-driver` both already have. Add new packages to the sets
-`30-packages` scrapes, and read its `note:` output rather than ignoring it.
+`libva-mesa-driver` both already have. Names live in
+[data/packages.toml](src/arch_installer/data/packages.toml); add new ones
+there, and read the warning `tests/test_packages.py` emits rather than ignoring
+it.
 
 **Comments explain why, not what.** Match the existing density. A hardware or
 packaging quirk with no comment will be "cleaned up" by the next reader.
-
-## Python migration
-
-The port is complete and unproven. All three layers have a Python
-implementation, each diffed command-for-command against the bash, and it
-delivers itself onto the target. It has never installed a machine:
-`tests/test_qemu.py` is wired for that and has not been run, so
-`install-arch.sh` stays until it passes. See [HANDOFF.md](HANDOFF.md).
-
-**The port is verified by trace, not by review.** `pytest tests/test_parity.py`
-runs a function of the bash under shims, keeps the commands it issued, and diffs
-the Python plan for the same `Config` against them. Before porting a function,
-trace it and read what comes out; after porting it, the diff is the acceptance
-test. Three rules, in force from the first commit:
-
-- The installer imports the **standard library only**. It runs on a stock ISO
-  with no pip and no network. Dev tools are not exempt from this — they are
-  simply never imported by shipped code.
-- `plan()` is pure: `Config` in, `list[Step]` out, no side effects. This is what
-  makes the destructive path testable without a disk. Do not weaken it for
-  convenience.
-- **No step may depend on the result of an earlier one.** Where the bash read
-  the machine mid-install — the filesystem on a partition, what is mounted from
-  a disk — that read belongs in `run.py` and its answer in `Config`. Reaching
-  for a mid-plan lookup means information is missing from `Config`.
-
-Style rules live in [docs/python-style.md](docs/python-style.md), and it is
-deliberately short — formatting, typing, imports and subprocess discipline are
-enforced by ruff and mypy via [pyproject.toml](pyproject.toml), so do not
-restate them anywhere.

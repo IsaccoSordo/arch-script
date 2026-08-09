@@ -12,9 +12,8 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-# install-arch.sh:74-95. Named rather than written inline so the prompts can
-# offer the same values they default to -- in the bash those two were the same
-# variable, and keeping them one thing here is what stops them drifting.
+# Named rather than written inline, so the prompts offer exactly what the
+# dataclass falls back to. Two copies of a default drift; one cannot.
 DEFAULT_HOSTNAME = "archbox"
 DEFAULT_USERNAME = "user"
 DEFAULT_TIMEZONE = "Europe/Zurich"
@@ -150,9 +149,9 @@ class Config:
     timezone: str = DEFAULT_TIMEZONE
     locale: str = DEFAULT_LOCALE
     keymap: str = DEFAULT_KEYMAP
-    # Human-readable, as the top of install-arch.sh takes it: "8G", "8", or
-    # "0" for no swap partition at all. Parsed by the planner, which is where a
-    # bad value has to fail -- before anything is wiped.
+    # Human-readable, as the prompt takes it: "8G", "8", or "0" for no swap
+    # partition at all. Parsed by the planner, which is where a bad value has
+    # to fail -- before anything is wiped.
     swap: str = DEFAULT_SWAP
     root_label: str = DEFAULT_ROOT_LABEL
     secondary: tuple[SecondaryDisk, ...] = ()

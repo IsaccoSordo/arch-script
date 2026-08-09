@@ -5,10 +5,10 @@ plan that read a file each time it was built would depend on the filesystem,
 and the whole package is arranged around it not doing that.
 
 The names live in data rather than in Python literals because
-`tests/suites/30-packages` resolves each of them against a real Arch container,
-and it can only do that if they sit in one place it can read. Arch is rolling:
-a name can be renamed upstream and survive only as a `provides`, which is
-exactly what happened to `nvidia-dkms`.
+`tests/test_packages.py` resolves each of them against live Arch repos and the
+AUR, and it can only do that if they sit in one place it can read. Arch is
+rolling: a name can be renamed upstream and survive only as a `provides`, which
+is exactly what happened to `nvidia-dkms`.
 """
 
 from __future__ import annotations
@@ -49,10 +49,9 @@ class Editor:
     command: str
 
 
-# In menu order. The bash held these as three arrays indexed by the same
-# number, and `40-invariants` had to assert the lengths matched -- drift meant
-# picking one editor and getting another. A table cannot drift, so that
-# invariant is gone rather than ported.
+# In menu order. One table per editor rather than parallel lists of names,
+# packages and commands: those drift, and drift here means picking one editor
+# and getting another, or an EDITOR pointing at a binary nobody installed.
 EDITORS: tuple[Editor, ...] = tuple(
     Editor(package=package, name=entry["name"], command=entry["command"])
     for package, entry in _TABLE["editors"].items()

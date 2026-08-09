@@ -31,10 +31,8 @@ def format_plan(steps: Iterable[Step]) -> list[str]:
     terminal and mean the same thing. The reason above each command is a `#`
     comment, which is also what makes the output greppable.
 
-    Not the format tests/test_parity.py diffs against -- that is `Step.trace()`,
-    which matches the shim's log byte for byte and is reached through the plan
-    rather than through this. `Step.stdin` appears in neither: it is where
-    passwords live, and what a file write contains belongs in `why`.
+    `Step.stdin` is deliberately absent: it is where passwords live, and what
+    a file write contains belongs in `why`, which is printed.
     """
     lines: list[str] = []
     for step in steps:

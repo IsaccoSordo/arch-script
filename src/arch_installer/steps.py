@@ -49,13 +49,10 @@ class Step:
         return PurePosixPath(self.argv[0]).name
 
     def trace(self) -> str:
-        """One line in the shape ``tests/shims/shim`` logs.
+        """Command basename, then the raw arguments, single-space separated.
 
-        The shim logs ``echo "$cmd $*"`` -- command basename, then the raw
-        arguments, single-space separated and unquoted. Matching that shape
-        byte for byte is what lets tests/test_parity.py diff a Python plan
-        against a trace of the bash it replaces, so do not "improve" it into
-        shell-quoted output.
+        Unquoted and unadorned, which makes it the form tests compare against.
+        `display()` is the one for humans; do not merge the two.
         """
         return " ".join([self.command, *self.argv[1:]])
 

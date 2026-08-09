@@ -1,9 +1,8 @@
 """The post-install layer: the pure helpers, and the guards that re-run safely.
 
-The wheel cases are ported from `tests/suites/15-units.sh`, which tested the
-bash's `wheel_driver_for` and `kernel_at_least` directly. They earn the space:
-picking the wrong driver means a wheel with no force feedback, and the ids come
-from a compatibility table that nothing else in this repo checks.
+The wheel cases earn their space: picking the wrong driver means a wheel with
+no force feedback, and the ids come from a compatibility table that nothing
+else in this repo checks.
 """
 
 from __future__ import annotations

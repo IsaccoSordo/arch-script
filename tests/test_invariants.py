@@ -1,13 +1,12 @@
 """The properties that make this installer safe to run.
 
-`tests/suites/40-invariants.sh` asserts these against the bash by grepping its
-source. The same properties are asserted here against the plan, which is a
-stronger position to assert them from: a grep checks that a line exists, this
-checks what the installer would actually do.
+Asserted against the plan rather than against the source, which is the
+stronger position: reading the code tells you a line exists, and a plan tells
+you what the installer would actually do.
 
-They are listed in [tests/README.md](README.md#40-invariants) with what each
-one protects against. Nothing here is a style rule -- every assertion below
-corresponds to a way a real install could hurt someone.
+They are listed in [tests/README.md](README.md#safety-invariants) with what
+each one protects against. Nothing here is a style rule -- every assertion
+below corresponds to a way a real install could hurt someone.
 """
 
 from __future__ import annotations
@@ -65,9 +64,8 @@ DESTRUCTIVE_COMMANDS = {
 def test_a_bad_swap_size_fails_before_a_single_step_exists(swap: str) -> None:
     """The invariant the whole architecture is arranged around.
 
-    In the bash this was a line-order property -- `swap_mib` had to be called
-    above `wipefs`. Here it is structural: planning raises, so there is no list
-    to execute and nothing has been touched.
+    It is structural rather than a matter of ordering: planning raises, so
+    there is no list to execute and nothing has been touched.
     """
     with pytest.raises(PlanError, match="8G"):
         plan_partitions(Config(disk="/dev/nvme9n9", efi=True, swap=swap))
@@ -452,12 +450,10 @@ def test_the_passwords_do_reach_the_install() -> None:
     assert fed == ["root:s3cret-root-pw\n", "user:s3cret-user-pw\n"]
 
 
-# ── The rest of 40-invariants, in Python ────────────────────────────────────
+# ── Structure ───────────────────────────────────────────────────────────────
 #
-# Everything above has a counterpart in `tests/suites/40-invariants.sh`, which
-# asserts the same properties against the bash. These are the remainder: the
-# ones whose bash form was a grep for a line, and which have to survive the
-# deletion of the file that line lives in.
+# Properties of how the installer is put together rather than of one plan: what
+# runs first, what stops a run, and what never appears in one at all.
 
 
 def test_a_failed_step_stops_the_plan() -> None:
@@ -485,9 +481,8 @@ def test_the_consent_gate_comes_before_anything_else(
 ) -> None:
     """Nothing runs, and nothing is even asked, before the disclaimer.
 
-    In the bash this was `require_consent` on its own line at the top of the
-    file. Here it is the first statement of `collect()`, and an abort there
-    means no plan is ever built.
+    It is the first statement of `collect()`, and an abort there means no
+    plan is ever built.
     """
     from arch_installer import __main__, prompts
 

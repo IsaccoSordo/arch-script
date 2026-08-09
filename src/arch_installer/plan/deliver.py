@@ -1,14 +1,9 @@
 """Putting the installer on the machine it just installed.
 
-Ported from `write_postinstall`, which wrote a 507-line bash script into the
-new user's home. The layer it wrote is Python now, so what has to land is the
-package plus something to start it -- and the package has to be *copied*, not
-fetched: the reboot ends the live environment, and by the time anyone runs this
-the checkout it came from is gone with it.
-
-`~/setup.sh` survives as the name because it is what the installer's closing
-message has always told people to run, and what anyone who has done this before
-will type.
+The desktop is deployed after the first reboot, by which time the live
+environment is gone and the checkout the installer ran from with it. So the
+package is *copied* onto the target rather than fetched again, and a launcher
+is left where the closing message tells people to look: `~/setup.sh`.
 """
 
 from __future__ import annotations
@@ -22,8 +17,7 @@ from .post import home_of
 
 # Where the package lands on the target. Under the user's home rather than
 # site-packages: no pip runs during an install, and a file the user owns is one
-# they can read before running it -- which is the same promise the bash made by
-# being a single readable script.
+# they can read before agreeing to run it.
 LIB = ".local/lib"
 LAUNCHER = "setup.sh"
 

@@ -16,17 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
-
-      - name: Run test suites
-        run: tests/run.sh
-
-  python:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
       # 3.11 is the floor the installer targets, so it is what CI runs: a
       # newer interpreter would hide a syntax or stdlib feature that is not
       # there on the ISO.
@@ -48,7 +37,8 @@ jobs:
       - name: mypy
         run: mypy
 
-      # Includes the parity harness, which runs the bash installer under
-      # shims. No disk, no root, no container.
+      # Includes test_packages.py, which resolves every package name against
+      # live Arch repos and the AUR in a container. The QEMU suite is excluded
+      # by `-m "not qemu"` in pyproject.toml.
       - name: pytest
         run: pytest

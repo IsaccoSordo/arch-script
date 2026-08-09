@@ -26,7 +26,7 @@ build-backend = "setuptools.build_meta"
 target-version = "py311"
 line-length = 88
 # `ruff format` reformats python fences inside Markdown, and the examples in
-# HANDOFF.md are hand-wrapped to read as prose rather than as code.
+# the docs are hand-wrapped to read as prose rather than as code.
 extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
@@ -62,14 +62,14 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # run.py is the choke point, so it is the one file allowed through it.
 "src/arch_installer/run.py" = ["TID251", "S603", "S607"]
-# Tests assert with `assert`, and the parity harness shells out to bash on
-# purpose -- running the installer under shims is the thing it measures.
+# Tests assert with `assert`, and several of them shell out on purpose: the
+# package check asks a real pacman, and the QEMU suite boots a machine.
 "tests/**" = ["S101", "ANN", "TID251", "S603", "S607"]
 
 [tool.ruff.lint.isort]
 # The installer is never installed: pytest reaches it through pythonpath, so
 # isort has to be told what is ours rather than inferring it from site-packages.
-known-first-party = ["arch_installer", "parity"]
+known-first-party = ["arch_installer"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

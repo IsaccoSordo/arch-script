@@ -1,4 +1,4 @@
-"""The desktop, deployed after the first reboot. Ported from `write_postinstall`.
+"""The desktop, deployed after the first reboot.
 
 This layer is unlike the two before it, in three ways that shape the code.
 
@@ -7,7 +7,7 @@ installer only delivers it.
 
 It is **re-run by design**. Someone fixes one failed step and runs it again,
 so every part of it is guarded: the guards are the feature, not an accident,
-and `50-dryrun-setup` runs the whole thing twice to prove it.
+and `tests/test_post.py` plans it twice to prove it.
 
 And it **cannot know everything up front**. Which Hyprland version landed is a
 question only answerable after HyDE's own installer has run, and whether a
@@ -126,9 +126,8 @@ class PostAnswers:
 class Observed:
     """What only the machine can answer, and only once something has run.
 
-    Every field here is a question the bash asked in the middle of the script.
-    Naming them, and the stage boundary they sit on, is what keeps each stage a
-    pure function instead of the whole layer being one.
+    Naming each question, and the stage boundary it sits on, is what keeps
+    every stage a pure function instead of the whole layer being one.
     """
 
     # Before anything: is yay already built, is HyDE already cloned, does the
@@ -524,8 +523,7 @@ def plan_post(
 
     The real runner interleaves reads between the stages -- which Hyprland
     landed cannot be known until HyDE's installer has finished. This is the
-    whole-layer view: what `--dry-run` prints, and what parity is diffed
-    against.
+    whole-layer view, and what `--dry-run` prints.
     """
     return [
         *plan_tools(config, answers, observed),

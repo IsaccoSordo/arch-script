@@ -1,6 +1,6 @@
 
 # === user-shell-config (do not edit marker) ===
-# Added by install-arch.sh setup. Plugins via zinit; prompt via Starship.
+# Added by arch-script's setup. Plugins via zinit; prompt via Starship.
 
 # ── Zinit ────────────────────────────────────────────────
 ZINIT_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"

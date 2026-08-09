@@ -89,11 +89,11 @@ wrong place.
 
 ## 7. Comment the reasoning, never the mechanism
 
-The bash this replaces got this right; keep the bar. Comments explain why a line
-exists and what breaks without it. `install-arch.sh:418` is the model:
+Comments explain why a line exists and what breaks without it. This is the
+model:
 
-> Parse before wiping anything: a bad SWAP_SIZE should abort while the disk is
-> still intact.
+> The kms hook loads the in-tree driver early, which then owns the display
+> before nvidia_drm can.
 
 Do not annotate what the code plainly says. Do not leave a non-obvious
 constraint uncommented — especially package quirks (`nvidia-dkms` is a provide,
@@ -109,6 +109,6 @@ Arch container; it can only do that if the names sit in one place it can read.
 
 If you catch yourself about to add a rule to this file, ask whether a test in
 `tests/` could assert it instead. The safety properties in
-[tests/README.md](../tests/README.md#40-invariants) are all of this shape, and
-they survived the language change because they were executable, not written
-down.
+[tests/README.md](../tests/README.md#safety-invariants) are all of this shape.
+That is why they survived a rewrite of the whole installer: they were
+executable, not written down.

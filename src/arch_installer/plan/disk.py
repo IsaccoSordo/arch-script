@@ -1,9 +1,9 @@
 """Partitioning, filesystems and secondary disks.
 
-Ported from `partition_disk`, `setup_secondary_disks` and
-`chown_secondary_disks`. Every argv here is checked against a trace of the bash
-by tests/test_parity.py, so an argument reordered for readability is a test
-failure, not a style choice.
+This is the destructive half of the installer. Every argv here is asserted
+literally by tests/test_invariants.py, so an argument reordered for readability
+is a test failure rather than a style choice -- which is the point: a
+transposed `parted` argument is a partition table nobody wanted.
 """
 
 from __future__ import annotations

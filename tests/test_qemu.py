@@ -1,18 +1,16 @@
 """A real install, in a virtual machine.
 
-This is the suite the whole port was arranged to make possible, and the one
-that would close the gap `tests/README.md` has always named: no other test
-partitions a disk, runs `pacstrap`, or boots the result. A parity trace proves
-which commands were issued; only this proves what they did.
+The one test that closes the gap `tests/README.md` names: no other test
+partitions a disk, runs `pacstrap`, or boots the result. Asserting a plan
+proves which commands would be issued; only this proves what they do.
 
     pytest -m qemu                          the whole thing
     ARCH_ISO=/path/to.iso pytest -m qemu    reuse an ISO you already have
 
 **Not yet green.** It is wired and excluded from the default run, and it has
 not been run to completion -- doing that needs a 1.2 GB download and the better
-part of an hour. Until someone runs it and it passes, the coverage gap at the
-bottom of tests/README.md is still open, and `install-arch.sh` is still the
-implementation with a real install behind it.
+part of an hour. Until it passes, nothing in this repo proves that a correct
+plan produces a machine that boots.
 
 How the ISO is driven: archiso's `automated_script` runtime hook takes a
 `script=` kernel parameter and runs what it points at, which is the supported

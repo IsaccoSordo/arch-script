@@ -1,9 +1,8 @@
 """The only module allowed to call `input()`, and the only one that prints UI.
 
-This is a translation of the bash, not a redesign. Prompt wording is a
-user-visible contract: someone who has run this installer before knows what
-"Type 'yes' to continue" means and answers it without reading. Improvements to
-the flow belong in a separate change, after parity is proven.
+Prompt wording is a user-visible contract: someone who has run this installer
+before knows what "Type 'yes' to continue" means and answers it without
+reading. Rewording is not a free change.
 
 Nothing here spawns a process. What the picker needs to know about the machine
 is read by `run.py` and passed in, which keeps `input()` and `subprocess` in
@@ -58,9 +57,9 @@ The source is open and visible to you. Use at your own risk.
 ═══════════════════════════════════════════════════════════════════════════════"""
 
 # Menu entries as "code  description". The code is what ends up in the Config;
-# the description is what the user reads. Kept as one list so the two cannot
-# drift apart -- the bash held them in parallel arrays, and 40-invariants had
-# to assert their lengths matched.
+# the description is what the user reads. One list of pairs rather than two
+# lists indexed by the same number, because those drift -- and drift here means
+# picking one keymap and getting another.
 KEYMAPS: list[tuple[str, str]] = [
     ("us", "us        English (QWERTY)                    [default]"),
     ("de_CH", "de_CH     Swiss German  (QWERTZ + ä ö ü)"),
@@ -391,8 +390,8 @@ def collect_identity(
 ) -> dict[str, str]:
     """Hostname, username, keymap and timezone.
 
-    Locale is absent because the bash never asked either: it is a top-of-file
-    default, and adding a question here would be a redesign rather than a port.
+    Locale is absent on purpose: it is a `Config` default, and one more
+    question in an already long sequence buys very little.
     """
     header("User & Hostname")
 
@@ -531,9 +530,9 @@ def confirm_wipe(disk: str) -> None:
 def select_editors() -> tuple[str, ...]:
     """Pick one or more editors. The first chosen becomes $EDITOR.
 
-    Accepts "1", "1 3", "1,3" and "all", because the bash did. An answer with
-    no valid number in it falls back to the default rather than installing
-    nothing -- a machine with no editor is a machine you cannot fix from.
+    Accepts "1", "1 3", "1,3" and "all". An answer with no valid number in it
+    falls back to the default rather than installing nothing -- a machine with
+    no editor is a machine you cannot fix from.
     """
     header("Code Editor")
     print("  Available editors:")
@@ -595,9 +594,9 @@ def confirm_replug() -> None:
 def confirm_secondary_wipe(device: str) -> None:
     """The same question, per extra disk that is being formatted.
 
-    Asked here rather than mid-install, which is where the bash asks it: by the
-    time the wipe runs, the primary disk is already gone, so an answer of "no"
-    at that point leaves someone with neither their data nor a system.
+    Asked up front rather than when the wipe runs: by then the primary disk
+    is already gone, so an answer of "no" at that point leaves someone with
+    neither their data nor a system.
     """
     warn(f"About to WIPE {device}. All data will be lost")
     if not confirm(f"  Type 'yes' to wipe {device}: "):

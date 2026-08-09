@@ -1,4 +1,4 @@
-"""Step, and the trace format the parity harness diffs against."""
+"""Step: the unit a plan is made of, and the two ways it renders."""
 
 from __future__ import annotations
 
@@ -7,12 +7,8 @@ import pytest
 from arch_installer.steps import Step
 
 
-def test_trace_matches_what_the_shim_logs() -> None:
-    """tests/shims/shim writes `echo "$cmd $*"`: basename, then raw args.
-
-    Byte-identical output is the whole acceptance criterion for the port, so
-    this is the one formatting rule in the codebase worth a test.
-    """
+def test_a_trace_is_the_command_and_its_arguments() -> None:
+    """Basename, then raw args. The form tests compare plans in."""
     step = Step(
         argv=[
             "/usr/bin/parted",

@@ -18,7 +18,7 @@ MINIMAL = 'disk = "/dev/nvme0n1"\nefi = true\n'
 
 
 def test_defaults_match_the_bash() -> None:
-    """install-arch.sh:74-95. Drift here changes what an install produces."""
+    """Drift here changes what an install produces, silently."""
     config = loads(MINIMAL)
     assert config.hostname == "archbox"
     assert config.username == "user"

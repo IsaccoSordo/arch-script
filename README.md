@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Platform: Arch Linux](https://img.shields.io/badge/Platform-Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](https://archlinux.org/)
-[![Shell: Bash](https://img.shields.io/badge/Shell-Bash-4EAA25?logo=gnubash&logoColor=white)](https://www.gnu.org/software/bash/)
+[![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Desktop: Hyprland](https://img.shields.io/badge/Desktop-Hyprland-5E81AC)](https://hyprland.org/)
 
 ---
@@ -18,9 +18,7 @@
 - [Configuration](#configuration)
 - [What Gets Installed](#what-gets-installed)
 - [Post-Install Setup](#post-install-setup)
-- [Companion Scripts](#companion-scripts)
 - [Tests](#tests)
-- [Troubleshooting](#troubleshooting)
 - [Disclaimer](#disclaimer)
 - [License](#license)
 
@@ -28,67 +26,80 @@
 
 ## Overview
 
-`install-arch-new.sh` is a single-file Bash installer that takes a fresh Arch Linux live ISO from boot to a fully configured Hyprland desktop. It handles the common pain points of an Arch install: NVIDIA + Wayland quirks, multi-disk layouts, secondary data drives, hybrid GPU laptops, and a sane post-install bootstrap.
+`arch_installer` takes a fresh Arch Linux live ISO from boot to a fully
+configured Hyprland desktop. It handles the common pain points of an Arch
+install: NVIDIA + Wayland quirks, multi-disk layouts, secondary data drives,
+hybrid GPU laptops, and a sane post-install bootstrap.
 
-The script is interactive (prompts for disk, hostname, keymap, timezone, passwords, optional secondary disks) and idempotent where it can be, with explicit warnings before destructive actions.
+It is interactive — disk, hostname, keymap, timezone, passwords, optional
+secondary disks — with explicit warnings before destructive actions, and it can
+be driven from a config file instead.
+
+It is also **inspectable before it runs**. `--dry-run` prints every command the
+install would issue, in order, each with the reason it exists:
+
+```
+# Erase every existing filesystem signature on /dev/nvme0n1  [DESTRUCTIVE]
+wipefs -af /dev/nvme0n1
+# Create a GPT table on /dev/nvme0n1 with 3 partitions  [DESTRUCTIVE]
+parted -s /dev/nvme0n1 mklabel gpt mkpart ESP fat32 1MiB 513MiB set 1 esp on ...
+```
+
+That is not a summary of what it does — it is the plan it will execute. Nothing
+runs that is not on that list.
 
 ## Features
 
 - **Interactive disk picker** with auto-detection of the live USB and exclusion from the candidate list.
 - **Optional secondary disks**, formatted (`ext4` / `btrfs`) or mounted as-is, auto-added to `/etc/fstab` with `nofail`.
 - **GPU auto-detection** for NVIDIA, AMD, and Intel. Hybrid laptops get both stacks.
-- **NVIDIA + Wayland** handled end to end: DKMS module, `nvidia_drm.modeset=1`, mkinitcpio MODULES wiring, pacman hook for kernel rebuilds.
+- **NVIDIA + Wayland** handled end to end: DKMS module, `nvidia_drm.modeset=1`, mkinitcpio MODULES wiring.
 - **UEFI and BIOS/Legacy** boot supported.
 - **HyDE desktop** installed and pre-configured (Hyprland, Waybar, Rofi, Mako, Kitty, swww, hyprlock, hypridle).
 - **Editor picker** at install time (VS Code, VSCodium, Zed, Emacs, Sublime).
 - **Dev toolchain** on the host (Docker, Python, git, jq, yq), language runtimes go in containers.
 - **Modern shell** stack: zsh + zinit + Starship + eza, bat, fd, ripgrep, fzf, zoxide, btop.
 - **Secret Service** wired via gnome-keyring + PAM auto-unlock, so VS Code, Chromium, etc. get a working keyring.
+- **Racing wheel force feedback**, by USB id, for wheels the kernel does not drive on its own.
+- **`--dry-run` and `--config`**, so an install can be reviewed, scripted, or repeated.
 - **Disclaimer + consent gate** before any destructive action.
 
 ## Requirements
 
 - A booted Arch Linux live ISO (USB or VM).
-- Active internet connection (the script will check).
+- Active internet connection.
 - Root shell.
 - At least one installable disk that is not the live USB.
+- Python 3.11+. The Arch ISO has it, as a dependency of `archinstall` rather
+  than in its own right; if it is ever missing, `pacman -Sy python`.
 
 ## Quick Start
 
-From the Arch live environment:
+From the Arch live environment, as root:
 
 ```bash
-# Get the repository
 pacman -Sy --noconfirm git
 git clone https://github.com/IsaccoSordo/arch-script
 cd arch-script
 
-# Run it (as root)
-./install-arch.sh
+# See exactly what it would do
+PYTHONPATH=src python3 -m arch_installer --dry-run
+
+# Do it
+PYTHONPATH=src python3 -m arch_installer
 ```
 
-There is a second implementation in Python, being brought in to replace the
-bash. It plans the whole install and can print it before running anything:
-
-```bash
-PYTHONPATH=src python3 -m arch_installer --dry-run     # print, run nothing
-PYTHONPATH=src python3 -m arch_installer               # install
-```
-
-`install-arch.sh` is still the one to use for a real machine: it is what has
-installed working systems. Both issue the same commands — that is checked
-command-for-command by `pytest` — but the Python has not yet been through a
-full install on real hardware. See [HANDOFF.md](HANDOFF.md).
-
-Either way, the installer will prompt for consent, then walk through:
+It prompts for consent, then walks through:
 
 1. Disk selection (primary + optional secondary disks).
 2. Hostname, username, keymap, timezone.
 3. Root and user passwords.
-4. Partitioning and formatting.
-5. Base system install via `pacstrap`.
-6. GPU drivers, bootloader, locale, networking.
-7. Writes a `~/setup.sh` post-install script for first boot.
+4. Both wipe confirmations — every question is asked before anything is
+   destroyed, so a typo or a Ctrl-C cannot leave a wiped disk and no system.
+
+Then it partitions, installs the base system, configures the new system through
+`arch-chroot`, and copies itself onto the target so the desktop layer survives
+the reboot.
 
 When it finishes:
 
@@ -101,53 +112,69 @@ bash ~/setup.sh
 
 ## Configuration
 
-The defaults at the top of `install-arch.sh` are overridable in-place or via
-the interactive prompts. The Python takes the same answers from a TOML file
-instead, which is what makes an unattended install possible:
+Every answer the prompts collect can come from a TOML file instead, which is
+what makes an unattended install possible:
 
 ```toml
 disk = "/dev/nvme0n1"
 efi = true
 hostname = "archbox"
 username = "user"
-swap = "8G"
+timezone = "Europe/Zurich"
+locale = "en_US.UTF-8"
+keymap = "us"
+swap = "8G"          # "0" for no swap partition at all
+root_label = "arch"
+gpus = ["nvidia"]    # omit to detect; empty installs mesa
 
 [[secondary]]
 device = "/dev/sdb"
 label = "data"
 mount = "/data"
-fs = "ext4"
+fs = "ext4"          # ext4 | btrfs | keep
 ```
 
 ```bash
 PYTHONPATH=src python3 -m arch_installer --config install.toml --dry-run
+PYTHONPATH=src python3 -m arch_installer --config install.toml
 ```
 
+| Key | Default | Purpose |
+| :--- | :--- | :--- |
+| `disk` | (required) | Target disk, e.g. `/dev/nvme0n1` |
+| `efi` | (required) | `true` for UEFI, `false` for BIOS/Legacy |
+| `hostname` | `archbox` | System hostname |
+| `username` | `user` | Primary user (wheel group) |
+| `timezone` | `Europe/Zurich` | Timezone, validated against zoneinfo |
+| `locale` | `en_US.UTF-8` | System locale |
+| `keymap` | `us` | Console keymap |
+| `swap` | `8G` | Swap partition size, `0` to skip |
+| `root_label` | `arch` | Filesystem label for the root partition |
+| `gpus` | (detected) | Any of `nvidia`, `amd`, `intel` |
 
-| Variable      | Default          | Purpose                                |
-| ------------- | ---------------- | -------------------------------------- |
-| `HOSTNAME`    | `archbox`        | System hostname                        |
-| `USERNAME`    | `user`           | Primary user (wheel group)             |
-| `TIMEZONE`    | `Europe/Zurich`  | Timezone, validated against zoneinfo   |
-| `LOCALE`      | `en_US.UTF-8`    | System locale                          |
-| `KEYMAP`      | `us`             | Console keymap                         |
-| `SWAP_SIZE`   | `8G`             | Swap partition size (0 to skip)        |
-| `ROOT_LABEL`  | `arch`           | Filesystem label for the root partition |
-| `DISK`        | (auto-detected)  | Override to skip the interactive picker |
+A config file carries no passwords and never will: they go straight into the
+`stdin` of the two `chpasswd` calls, because `/proc/<pid>/cmdline` is
+world-readable and `--dry-run` prints every argv in full.
 
 ## What Gets Installed
 
+Every package name lives in
+[src/arch_installer/data/packages.toml](src/arch_installer/data/packages.toml),
+and `pytest` resolves each of them against live Arch repos and the AUR.
+
 **Base system** (via `pacstrap`):
-`base`, `base-devel`, `linux`, `linux-firmware`, `linux-headers`, `networkmanager`, `git`, `curl`, `wget`, `zsh`.
+`base`, `base-devel`, `linux`, `linux-firmware`, `linux-headers`,
+`networkmanager`, `git`, `curl`, `wget`, `zsh`, `python`.
 
 **GPU drivers** (only the ones detected):
 - NVIDIA: `nvidia-dkms`, `nvidia-utils`, `lib32-nvidia-utils`, `nvidia-settings`, `libva-nvidia-driver`.
-- AMD: `mesa`, `lib32-mesa`, `vulkan-radeon`, `lib32-vulkan-radeon`, `libva-mesa-driver`, `xf86-video-amdgpu`.
+- AMD: `mesa`, `lib32-mesa`, `vulkan-radeon`, `lib32-vulkan-radeon`, `xf86-video-amdgpu`.
 - Intel: `mesa`, `lib32-mesa`, `vulkan-intel`, `lib32-vulkan-intel`, `intel-media-driver`.
+- None detected: `mesa`, which covers a virtual machine.
 
 **Bootloader**: GRUB (with `efibootmgr` on UEFI).
 
-**Post-install `setup.sh`** adds:
+**After the reboot**, `~/setup.sh` adds:
 - `yay` (AUR helper).
 - Dev: `docker`, `docker-compose`, `docker-buildx`, `python`, `python-pip`, `jq`, `yq`.
 - Editor of your choice (VS Code default).
@@ -163,16 +190,39 @@ PYTHONPATH=src python3 -m arch_installer --config install.toml --dry-run
 After the first reboot, log in as the user you created, then:
 
 ```bash
-bash ~/setup.sh
+bash ~/setup.sh              # deploy the desktop
+bash ~/setup.sh --dry-run    # print what it would do, run nothing
 ```
 
-This is interactive. You will be asked to pick editor(s), and HyDE's own installer will run with its own prompts (say **YES** when it asks about NVIDIA, defaults are fine otherwise).
+This is interactive: you pick your editor(s), and HyDE's own installer runs
+with its own prompts (say **YES** when it asks about NVIDIA, defaults are fine
+otherwise).
+
+It is safe to run again. Every step is guarded, so a run that failed halfway
+can be fixed and repeated without duplicating anything.
+
+HyDE tracks `master` by default, deliberately — Arch rolls, Hyprland moves, and
+a frozen desktop config eventually stops matching the compositor underneath it.
+Pin it when reproducibility matters more:
+
+```bash
+HYDE_REF=v26.7.4 bash ~/setup.sh
+```
+
+Afterwards the installed Hyprland is checked against the config format HyDE
+actually deployed, because that mismatch fails silently and looks like a black
+screen with a cursor on the next boot.
 
 ### Racing wheel (optional)
 
-If a racing wheel is plugged in, the script offers to set it up. With nothing plugged in it says so and moves on without asking — the step never blocks a run.
+If a racing wheel is plugged in, the installer offers to set it up. With
+nothing plugged in it says so and moves on without asking — the step never
+blocks a run.
 
-Force feedback on Linux is not uniform: some wheels are plug-and-play, some are claimed by no in-tree driver at all and land on `hid-generic` with no forces whatsoever, and some work in-tree but implement only a fraction of the FF API. The script identifies the wheel by USB id and installs what that model actually needs:
+Force feedback on Linux is not uniform: some wheels are plug-and-play, some are
+claimed by no in-tree driver at all and land on `hid-generic` with no forces
+whatsoever, and some work in-tree but implement only a fraction of the FF API.
+The wheel is identified by USB id and gets what that model actually needs:
 
 | Wheels | Driver | Source |
 | :--- | :--- | :--- |
@@ -185,9 +235,12 @@ Force feedback on Linux is not uniform: some wheels are plug-and-play, some are 
 | Simagic Alpha / EVO | `simagic-ff` | AUR |
 | Moza, Cammus, Asetek, PXN, Simucube, VRS, FFBeast, OpenFFBoard | `hid-universal-pidff` | in-tree on 6.15+, AUR below that |
 
-It also installs `jstest`/`evtest` for testing axes and forces, adds Oversteer for Logitech wheels, then prompts you to replug and verifies force feedback actually came up.
+It also installs `jstest`/`evtest` for testing axes and forces, adds Oversteer
+for Logitech wheels, then prompts you to replug and verifies force feedback
+actually came up.
 
-Device mapping follows the compatibility table at [JacKeTUs/linux-steering-wheels](https://github.com/JacKeTUs/linux-steering-wheels).
+Device mapping follows the compatibility table at
+[JacKeTUs/linux-steering-wheels](https://github.com/JacKeTUs/linux-steering-wheels).
 
 Reboot once more. Hyprland will launch automatically. Key HyDE shortcuts:
 
@@ -197,51 +250,42 @@ Reboot once more. Hyprland will launch automatically. Key HyDE shortcuts:
 - `SUPER + Shift + T`: theme switcher
 - `SUPER + Shift + W`: wallpaper picker
 
-## Companion Scripts
-
-### `purge_fastfetch.sh`
-
-HyDE ships with a fastfetch banner that fires on every terminal open and pulls anime images by default. This script removes it surgically: deletes the config dir, strips invocations from `hyde-shell` and every shell startup file, and uninstalls the package.
-
-```bash
-chmod +x purge_fastfetch.sh
-./purge_fastfetch.sh           # dry-run (preview only)
-./purge_fastfetch.sh --apply   # actually patch files
-```
-
-Every file is backed up to `<file>.bak_nokill` before edit.
-
 ## Tests
 
-Run before and after editing `install-arch.sh`:
-
 ```bash
-tests/run.sh                 # everything (needs docker; ~2 min)
-SKIP_NETWORK=1 tests/run.sh  # offline subset
-tests/run.sh 50              # one suite
+pip install '.[dev]'
+ruff check . && ruff format --check . && mypy && pytest
 ```
 
-The installer is three executable layers — itself, the chroot script, and
-`~/setup.sh` — and the last two live inside quoted heredocs where `bash -n`
-and `shellcheck` see nothing but a string. The suites extract them first, so
-all three get parsed and linted. Beyond that they resolve every package name
-against live Arch repos and the AUR, assert the structural safety properties
-(prompt ordering, password handling, editor-array alignment), and run the
-303-line post-install layer twice in a container against stubbed commands to
-prove it still works and is still idempotent.
+The installer turns a config into a list of commands before it runs any of
+them, and that list is a pure function of the config — no disk, no clock, no
+prompting. So the destructive path is asserted directly, with no mock and no
+fixture:
 
-Details, and what is still not covered, in [tests/README.md](tests/README.md).
+```python
+steps = plan_partitions(Config(disk="/dev/nvme0n1", efi=True, swap="8G"))
+assert [s.argv for s in steps] == [["wipefs", "-af", "/dev/nvme0n1"], ...]
+```
+
+`pytest -m qemu` is the slow one: it boots an Arch ISO in a virtual machine,
+installs unattended, and then boots the disk that came out.
+
+Details in [tests/README.md](tests/README.md).
 
 ## Disclaimer
 
-This script is provided **AS IS**, without warranty of any kind. It performs **DESTRUCTIVE** operations including partitioning, formatting, package installation, and bootloader changes.
+This installer is provided **AS IS**, without warranty of any kind. It performs
+**DESTRUCTIVE** operations including partitioning, formatting, package
+installation, and bootloader changes.
 
 By running it you accept that:
 - You are solely responsible for any outcome, including data loss, hardware issues, or system instability.
 - You have reviewed the source code.
 - The author and contributors are not liable for any damages.
 
-The full disclaimer is shown interactively at startup and must be accepted before any destructive step.
+The full disclaimer is shown interactively at startup and must be accepted
+before any destructive step. `--dry-run` shows the whole plan without running
+any of it.
 
 ## License
 

@@ -1,4 +1,4 @@
-"""Keyring, mirrors and pacstrap. Ported from `install_base`."""
+"""Keyring, mirrors and pacstrap: getting a base system onto the disk."""
 
 from __future__ import annotations
 

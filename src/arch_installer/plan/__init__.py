@@ -6,13 +6,14 @@ command in a test with no disk attached, and what makes `--dry-run` total
 rather than best-effort.
 
 The corollary is the constraint that shapes the whole package: no step may
-depend on the observed result of an earlier one. Where the bash inspected the
-machine mid-run -- the filesystem already on a partition, what is mounted from
-a disk, which GPUs are on the bus -- that reading moves into building the
-`Config`, and the answer arrives here as data.
+depend on the observed result of an earlier one. Anything the machine has to
+be asked -- the filesystem already on a partition, what is mounted from a disk,
+which GPUs are on the bus -- is read while the `Config` is built, and arrives
+here as data.
 
-Coverage: `install-arch.sh` up to and including `configure_system`.
-`write_postinstall` and the layer it writes are still bash; see HANDOFF.md.
+The one exception is the post-install layer, which cannot know which Hyprland
+landed until HyDE's installer has run. See `plan/post.py`: it is a sequence of
+stages with an `Observed` between them, and each stage is still pure.
 """
 
 from __future__ import annotations

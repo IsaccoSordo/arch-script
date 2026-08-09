@@ -1,15 +1,12 @@
-"""Configuring the installed system. Ported from `configure_system`.
+"""Configuring the installed system, from inside it.
 
-The bash wrote a 145-line script into /mnt/root/chroot-config.sh and ran it
-through `arch-chroot`, which is why those lines were invisible to `bash -n` and
-to shellcheck. Here each of them is a `Step` that happens to start with
-`arch-chroot /mnt`, so the plan shows every one, `--dry-run` prints them, and
-tests/test_parity.py diffs them against a traced run of the script they replace.
+Every line of it is an ordinary `Step` that happens to start with
+`arch-chroot /mnt`, so the plan shows all of them and `--dry-run` prints them.
+The alternative -- writing a script into the target and running that -- costs a
+plan nobody can read before it runs.
 
-Passwords reach `chpasswd` through `Step.stdin`. The bash could not do that
-from outside the chroot, so it base64'd them into a 0600 file, sourced it
-inside, and shredded it after; none of that is needed when the step carrying
-the secret is the one being run.
+Passwords reach `chpasswd` through `Step.stdin`, so no secret is ever written
+to the target's filesystem, even briefly, and none appears in argv.
 """
 
 from __future__ import annotations

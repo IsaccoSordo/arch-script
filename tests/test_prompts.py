@@ -1,9 +1,9 @@
 """The questions, and what happens when they are answered badly.
 
-Prompts have no parity trace behind them -- they issue no commands, so the
-harness cannot see them. That makes this the only thing standing between a
-mistyped answer and an install built on it, which is why the cases below are
-the wrong answers rather than the right ones.
+Prompts issue no commands, so nothing that inspects a plan can see them. That
+makes this the only thing standing between a mistyped answer and an install
+built on it, which is why the cases below are the wrong answers rather than the
+right ones.
 """
 
 from __future__ import annotations

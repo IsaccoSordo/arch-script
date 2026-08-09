@@ -1,13 +1,10 @@
 # Every package name the installer hands to pacstrap, pacman or yay.
 #
-# Data, not code, for one reason: tests/suites/30-packages resolves each of
-# these against a real Arch container, and it can only do that if the names sit
+# Data, not code, for one reason: tests/test_packages.py resolves each of these
+# against live Arch repos and the AUR, and it can only do that if the names sit
 # in one place it can read. Arch is rolling -- a name can be renamed upstream
 # and survive only as a `provides`, which is exactly what `nvidia-dkms` did --
-# so this list going stale is a question of when.
-#
-# The post-install sets arrive with Phase 3; until then they are still literals
-# in install-arch.sh.
+# so this list going stale is a question of when, not if.
 
 [sets]
 # What lands on the disk before the first boot.
@@ -37,8 +34,8 @@ pacstrap = [
 # the Intel and the NVIDIA set.
 
 # nvidia-dkms is a provide of nvidia-open-dkms, not a package -- Arch dropped
-# the proprietary module packages. It still installs, and 30-packages reports
-# it under `note:` so the day the provide goes away is not a surprise.
+# the proprietary module packages. It still installs, and test_packages.py
+# warns about it, so the day the provide goes away is not a surprise.
 nvidia = [
   "nvidia-dkms",
   "nvidia-utils",
@@ -124,8 +121,8 @@ apps = [
 wheel_tools = ["joyutils", "evtest"]
 
 [aur]
-# Built by yay from the AUR, which is why they are separate: 30-packages
-# resolves these against the AUR rather than the official repositories.
+# Built by yay from the AUR, which is why they are separate: these resolve
+# against the AUR rather than the official repositories.
 yay_bootstrap = ["yay"]
 oversteer = ["oversteer"]
 
@@ -142,10 +139,8 @@ pidff = "universal-pidff-dkms-git"
 
 [editors]
 # Name, package and command, as one table per editor rather than three
-# parallel arrays. The bash held them as arrays indexed by the same number, and
-# `40-invariants` had to assert the three lengths matched -- drift meant
-# picking one editor and getting another, or an EDITOR pointing at a binary
-# that was never installed. A table cannot drift.
+# parallel lists. Parallel lists drift, and drift here means picking one editor
+# and getting another, or an EDITOR pointing at a binary nobody installed.
 "visual-studio-code-bin" = { name = "VS Code       (visual-studio-code-bin) [default]", command = "code" }
 "vscodium-bin" = { name = "VSCodium      (vscodium-bin)           [open-source VS Code build]", command = "codium" }
 "zed" = { name = "Zed           (zed)                    [fast, modern]", command = "zed" }

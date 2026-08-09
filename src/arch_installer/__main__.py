@@ -1,7 +1,7 @@
 """Command-line entry point.
 
-The shape of a run is the shape of the port: consent, then every question, then
-a plan, then -- and only then -- anything that touches a disk.
+One shape, every time: consent, then every question, then a plan, then -- and
+only then -- anything that touches a disk.
 
     consent → answers → Config → plan() → execute()
 
@@ -36,9 +36,9 @@ if TYPE_CHECKING:
 
 MIN_PYTHON = (3, 11)
 # python is not in archiso's releng package list; it arrives as a dependency of
-# archinstall (HANDOFF.md, Risks). That is a provide-versus-package distinction
-# exactly like the ones 30-packages tracks, and it can change without anything
-# in this repo changing, so it is checked rather than assumed.
+# archinstall. That is the same provide-versus-package distinction that bites
+# package names, and it can change without anything in this repo changing, so
+# it is checked rather than assumed.
 PYTHON_FIX = "install it with: pacman -Sy python"
 
 # PAM files that unlock the login keyring, if they exist. sddm is HyDE's
@@ -104,8 +104,8 @@ def collect() -> tuple[Config, str, str]:
     """Ask every question, and return the answers: a `Config` and two passwords.
 
     Every prompt happens here, before a plan exists and long before one runs.
-    That ordering is the invariant the bash protected by hand: a typo or a
-    Ctrl-C must not be able to leave a wiped disk and no system.
+    That ordering is the invariant everything else is arranged around: a typo
+    or a Ctrl-C must not be able to leave a wiped disk and no system.
 
     The passwords come back separately because they must not be part of the
     `Config` -- which gets printed, saved and committed -- and go from here
@@ -127,9 +127,9 @@ def collect() -> tuple[Config, str, str]:
     identity = prompts.collect_identity(run.keymaps(), run.timezones())
     root_password, user_password = prompts.collect_passwords(identity["username"])
 
-    # Both wipe confirmations, up front. The bash asks the second one halfway
-    # through, by which time the primary disk is already gone -- so "no" there
-    # leaves someone with neither their data nor a system.
+    # Both wipe confirmations, up front. Asking about a secondary disk
+    # halfway through -- once the primary is already gone -- means "no" leaves
+    # someone with neither their data nor a system.
     prompts.confirm_wipe(disk)
     for entry in secondary:
         if entry.fs != "keep":
@@ -356,8 +356,7 @@ def _detect_wheel(observed: Observed, *, ask: bool) -> Observed:
     """Find a racing wheel, and ask about it only if there is one.
 
     An optional section that prompted with nothing plugged in would block an
-    unattended run forever, which is the bug the bash avoided by checking
-    first. The `ask=False` path is for `--dry-run`.
+    unattended run forever. The `ask=False` path is for `--dry-run`.
     """
     from dataclasses import replace
 
