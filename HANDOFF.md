@@ -1,14 +1,16 @@
 # Handoff: migrating `install-arch.sh` to Python
 
-Status: **Phase 2 landed.** `install-arch.sh` has a Python plan behind it as far
-as `configure_system` — a system that boots, proven command-for-command against
-the bash, including the 145 lines no linter has ever seen. The bash is still
-what runs an install: `write_postinstall` and the desktop it deploys have not
-moved, so the Python refuses to execute and only prints. Next up is Phase 3.
+Status: **Phase 3 landed, bar delivery.** All three layers of
+`install-arch.sh` now have a Python plan behind them, proven command-for-command
+against the bash — including the 652 lines that lived in quoted heredocs and
+that no linter had ever seen. What is missing is the last mile: nothing yet
+copies the Python onto the installed system, so `write_postinstall` still writes
+the bash `~/setup.sh` and the Python still refuses to execute. That is the first
+job of Phase 4.
 
 ## Start here
 
-Read in this order, then begin Phase 3:
+Read in this order, then finish delivery and begin Phase 4:
 
 1. [tests/README.md](tests/README.md) — why the script is three layers, and
    which safety properties exist. Non-negotiable context.
@@ -104,11 +106,14 @@ src/arch_installer/
     disk.py          partitioning, filesystems, secondary disks      ✅
     base.py          pacstrap, mirrors, keyring                      ✅
     chroot.py        replaces the CHROOT_SCRIPT heredoc              ✅
-    post.py          replaces the SETUP_EOF heredoc                  Phase 3
+    post.py          replaces the SETUP_EOF heredoc                  ✅
+    templates.py     the dotfile bodies, loaded from data/           ✅
   steps.py           Step dataclass                                  ✅
   run.py             subprocess, and every read of the machine       ✅
+  packages.py        data/packages.toml, read once at import         ✅
   data/
-    packages.toml    every package name, as data     pacstrap + drivers
+    packages.toml    every package name, as data                     ✅
+    *.zsh, *.conf    the dotfiles the installer writes               ✅
 tests/
   test_parity.py     the plan, diffed against a trace of the bash
   test_invariants.py the safety properties, asserted against the plan
@@ -290,44 +295,64 @@ Four decisions worth knowing about:
 
 ### Phase 3 — post-install layer (`install-arch.sh:1053-1560`, 507 lines)
 
-Largest block, smallest logic. It is mostly `pacman -S --needed <list>` plus
-dotfile writes — data wearing code's clothes. Split it:
+Largest block, smallest logic: mostly `pacman -S --needed <list>` plus dotfile
+writes — data wearing code's clothes. Split as planned:
 
-- package sets → `data/packages.toml`, consumed by `30-packages` directly
-  instead of being scraped out of shell with awk
-- dotfile bodies → `data/` template files
-- what remains (HyDE deployment, Hyprland version check, wheel driver
-  detection) → `plan/post.py`
+- ✅ package sets → [data/packages.toml](src/arch_installer/data/packages.toml),
+  read by `30-packages` rather than scraped out of shell with awk. It found one
+  name the scraper never could: `yay`, which the bash clones from git instead
+  of naming.
+- ✅ dotfile bodies → `data/` files, loaded by
+  [plan/templates.py](src/arch_installer/plan/templates.py)
+- ✅ HyDE deployment, the Hyprland config-format check, the wheel driver table
+  → [plan/post.py](src/arch_installer/plan/post.py)
 
-The idempotency guarantee that `50-dryrun-setup` asserts — run twice, second
-run is a no-op — is a property of this layer and must survive verbatim.
+Acceptance: parity across the dry-run scenarios. **Met for three of the four**
+— a first run with no wheel, a second run, and a wheel plugged in with the user
+saying yes. The fourth, a pre-Lua HyDE, changes a printed warning rather than a
+command, so it has no trace to compare; it is asserted directly in
+`tests/test_post.py` instead.
 
-What Phase 2 leaves for it:
+**Still open, and what Phase 4 has to do first: delivery.** The plan exists and
+is proven, and nothing yet puts it on the target. `write_postinstall` still
+writes the bash `~/setup.sh`. Deciding how the Python gets there — the package
+copied into the new system with a launcher, or fetched again after the reboot —
+is the last piece of this layer, and it is what makes the Python installable
+end to end.
 
-- `parity.chroot_trace()` runs an extracted layer in a container and returns
-  its argv trace. Layer 3 is the other thing it was built for; the shims it
-  needs are already in `tests/shims/shim`, from `50-dryrun-setup`.
-- This layer runs *as the user, after a reboot*, so it is the first one where a
-  plan is executed by something other than the installer. Decide early whether
-  `~/setup.sh` becomes a Python entry point on the target or stays a generated
-  script — the pacstrap set already carries `python` either way.
-- The idempotency guards are `grep -q` on files that may not exist yet, which
-  is a read of the machine mid-run. It cannot move into `Config`: the file this
-  layer checks is written by the run before it. Expect to relax the
-  no-observation rule here, deliberately and in writing, rather than by
-  accident.
+Two things worth knowing:
 
-Acceptance: parity trace matches across all four existing dry-run scenarios
-(no wheel, wheel present, pre-Lua HyDE, second run).
+- **The purity rule is relaxed here, deliberately.** Which Hyprland landed
+  cannot be known until HyDE's own installer has run, and whether a wheel bound
+  cannot be known until its driver is installed and the wheel replugged. So the
+  layer is a sequence of stages with an `Observed` between them: each stage is
+  still a pure function of what it is handed, and every mid-run read is a named
+  field rather than a call buried in a branch.
+- **The three-array editor invariant is gone rather than ported.**
+  `40-invariants` asserted `EDITOR_NAMES`, `EDITOR_PKGS` and `EDITOR_CMDS` were
+  the same length, because drift meant picking one editor and getting another.
+  In `data/packages.toml` they are one table per editor, which cannot drift.
 
 ### Phase 4 — retire the bash
 
-- Delete `install-arch.sh`, `tests/lib/extract.sh`, the shellcheck suite
+- **Delivery first.** Replace `write_postinstall`: put the package on the target
+  and give it an entry point the user runs after the reboot. Until that exists
+  the Python cannot complete an install, and nothing below is safe to do.
+- Delete `install-arch.sh`, `tests/lib/extract.sh`, the shellcheck suite. The
+  parity harness goes with them — it exists to compare against a bash that will
+  not be there. What survives it is `tests/test_invariants.py`, which asserts
+  against the plan and needs no bash at all.
 - README and install instructions point at the Python entry point
-- Add the QEMU suite that Phase 1's unattended mode made possible, marked
+- Add the QEMU suite that the unattended mode made possible, marked
   `@pytest.mark.qemu` and excluded from the default run
 
 Acceptance: the coverage gap quoted at the top of this document is closed.
+
+Note what deleting the bash costs: today a package name is checked in two
+places, and `40-invariants` still asserts properties of a file — the shredded
+password temp file — that the Python no longer creates. Both are transitional.
+Before deleting, check each remaining `40-invariants` assertion against
+`tests/test_invariants.py` and move anything that has no Python counterpart.
 
 ## Risks
 

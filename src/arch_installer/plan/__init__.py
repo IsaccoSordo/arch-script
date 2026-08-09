@@ -20,7 +20,7 @@ from __future__ import annotations
 from arch_installer.config import Config
 from arch_installer.steps import Step
 
-from .base import PACKAGES, plan_base
+from .base import plan_base
 from .chroot import plan_chroot, plan_fstab
 from .disk import (
     PlanError,
@@ -32,7 +32,6 @@ from .disk import (
 )
 
 __all__ = [
-    "PACKAGES",
     "PlanError",
     "part_suffix",
     "plan",

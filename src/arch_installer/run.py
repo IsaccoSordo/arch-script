@@ -60,6 +60,7 @@ def execute(steps: Iterable[Step], *, dry_run: bool = False) -> None:
                 step.argv,
                 input=step.stdin,
                 text=True,
+                cwd=step.cwd,
                 check=False,
             )
         else:
@@ -73,6 +74,7 @@ def execute(steps: Iterable[Step], *, dry_run: bool = False) -> None:
                     input=step.stdin,
                     text=True,
                     stdout=sink,
+                    cwd=step.cwd,
                     check=False,
                 )
         if completed.returncode != 0:

@@ -58,11 +58,11 @@ packaging quirk with no comment will be "cleaned up" by the next reader.
 
 ## Python migration
 
-Phases 0 through 2 have landed: the package, the parity harness, and a Python
-plan for `install-arch.sh` as far as `configure_system` — a system that boots.
-`install-arch.sh` is still what a user runs; the Python plans and prints, and
-refuses to execute until the whole chain exists. See [HANDOFF.md](HANDOFF.md)
-for the phases and their acceptance criteria.
+All three layers now have a Python plan behind them, each proven
+command-for-command against the bash. What is missing is delivery: nothing yet
+puts the Python on the installed system, so `install-arch.sh` is still what a
+user runs and the Python plans and prints without executing. See
+[HANDOFF.md](HANDOFF.md) for the phases and their acceptance criteria.
 
 **The port is verified by trace, not by review.** `pytest tests/test_parity.py`
 runs a function of the bash under shims, keeps the commands it issued, and diffs

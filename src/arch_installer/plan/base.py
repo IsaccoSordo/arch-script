@@ -2,23 +2,11 @@
 
 from __future__ import annotations
 
-import tomllib
-from pathlib import Path
-from typing import Any
-
 from arch_installer.config import Config
+from arch_installer.packages import SETS
 from arch_installer.steps import Step
 
-# Read once, at import, so planning stays a pure function of `Config`. The
-# alternative -- reading the file inside plan_base() -- would make the plan
-# depend on the filesystem, and the whole package is arranged around it not
-# doing that.
-_DATA = Path(__file__).resolve().parent.parent / "data" / "packages.toml"
-_TABLE: dict[str, Any] = tomllib.loads(_DATA.read_text(encoding="utf-8"))
-PACKAGES: dict[str, list[str]] = {
-    name: list(names) for name, names in _TABLE["sets"].items()
-}
-PACSTRAP_SET: list[str] = PACKAGES["pacstrap"]
+PACSTRAP_SET: list[str] = SETS["pacstrap"]
 
 # Neighbours first, and rate-sorted: a mirror list picked by latency is the
 # difference between a ten-minute install and an hour of it. Not in `Config`

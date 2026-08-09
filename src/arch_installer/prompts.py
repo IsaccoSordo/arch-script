@@ -27,6 +27,7 @@ from .config import (
     Disk,
     SecondaryDisk,
 )
+from .packages import EDITORS
 
 RED = "\033[0;31m"
 GREEN = "\033[0;32m"
@@ -525,6 +526,70 @@ def confirm_wipe(disk: str) -> None:
     warn(f"This will DESTROY all data on {disk}")
     if not confirm("  Type 'yes' to continue: "):
         raise Aborted("Aborted")
+
+
+def select_editors() -> tuple[str, ...]:
+    """Pick one or more editors. The first chosen becomes $EDITOR.
+
+    Accepts "1", "1 3", "1,3" and "all", because the bash did. An answer with
+    no valid number in it falls back to the default rather than installing
+    nothing -- a machine with no editor is a machine you cannot fix from.
+    """
+    header("Code Editor")
+    print("  Available editors:")
+    for index, editor in enumerate(EDITORS, start=1):
+        print(f"    {CYAN}[{index}]{RESET} {editor.name}")
+    print("")
+    info("Enter numbers separated by spaces or commas, or 'all'.")
+    answer = ask("  Selection [1]: ", "1")
+
+    if answer.strip().lower() == "all":
+        chosen = list(range(1, len(EDITORS) + 1))
+    else:
+        chosen = []
+        for token in answer.replace(",", " ").split():
+            if token.isdigit() and 1 <= int(token) <= len(EDITORS):
+                chosen.append(int(token))
+            else:
+                warn(f"Invalid selection '{token}', skipping")
+
+    if not chosen:
+        warn("No valid selection, defaulting to VS Code")
+        chosen = [1]
+
+    # De-duplicated, order preserved: "1 1 3" installs two editors, not three,
+    # and the first is still the one EDITOR points at.
+    seen: list[str] = []
+    for index in chosen:
+        package = EDITORS[index - 1].package
+        if package not in seen:
+            seen.append(package)
+    success(f"Editor(s) selected. Primary: {EDITORS[chosen[0] - 1].command}")
+    return tuple(seen)
+
+
+def confirm_wheel(usb_id: str, driver: str | None) -> bool:
+    """Ask whether to set up a detected racing wheel.
+
+    Only ever called when one is plugged in. An optional section that prompted
+    with nothing attached would block an unattended run forever, which is why
+    the caller checks first rather than this saying "none found".
+    """
+    header("Racing Wheel (optional)")
+    success(f"Racing wheel detected: {usb_id} -> {driver or 'in-tree'}")
+    if driver is None:
+        info("This wheel is supported by the kernel already. No driver to install.")
+    info(
+        "Installs the force feedback driver where one is needed, plus jstest "
+        "and evtest."
+    )
+    return ask("  Set up the wheel now? [y/N]: ").lower() in ("y", "yes")
+
+
+def confirm_replug() -> None:
+    """Wait for the wheel to be replugged, so the new driver can claim it."""
+    warn("Unplug and replug the wheel so the new driver claims it.")
+    ask("  Press Enter once done: ")
 
 
 def confirm_secondary_wipe(device: str) -> None:

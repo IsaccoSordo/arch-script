@@ -13,6 +13,7 @@ because nobody writes the expectation: the bash does.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping, Sequence
@@ -113,12 +114,26 @@ def normalise(log: str, work: Path) -> list[str]:
 # and plans from data. That relocation is the point of the port, so a trace is
 # compared with them removed -- what has to match is the commands that change
 # something.
-QUERIES = ("lsblk", "findmnt", "lspci", "blkid")
+QUERIES = ("lsblk", "findmnt", "lspci", "blkid", "lsusb", "uname")
+
+
+# Reads that cannot be recognised by command name, because the command also
+# does other things. `pacman -Q` asks which Hyprland landed; `git rev-parse`
+# asks which commit the checkout is on, for a log line.
+READ_ONLY = (
+    re.compile(r"^pacman -Q"),
+    re.compile(r"^git .* rev-parse"),
+)
 
 
 def commands_only(trace: list[str]) -> list[str]:
     """A trace with the read-only queries dropped."""
-    return [line for line in trace if line.split(" ")[0] not in QUERIES]
+    return [
+        line
+        for line in trace
+        if line.split(" ")[0] not in QUERIES
+        and not any(pattern.match(line) for pattern in READ_ONLY)
+    ]
 
 
 def plan_trace(steps: Iterable[Step]) -> list[str]:
@@ -225,7 +240,7 @@ def chroot_trace(config: Config, work: Path) -> list[str]:
 
     # --network none: everything external is stubbed, so the run needs no
     # network, and it keeps this working where docker's veth setup is broken.
-    subprocess.run(
+    container = subprocess.run(
         [
             "docker",
             "run",
@@ -245,7 +260,13 @@ def chroot_trace(config: Config, work: Path) -> list[str]:
 
     status = work / "status"
     if not status.is_file():
-        raise TraceFailed("the container produced no result")
+        # Almost always docker itself rather than the script: a busy daemon, a
+        # missing image, a broken veth. Say which, or the next person spends an
+        # afternoon on the installer instead.
+        raise TraceFailed(
+            f"the container produced no result (docker exited "
+            f"{container.returncode}): {container.stderr.strip()[:500]}"
+        )
     if status.read_text(encoding="utf-8").strip() != "status=0":
         log = (work / "run.log").read_text(encoding="utf-8")
         raise TraceFailed(f"the chroot layer exited non-zero:\n{log[-2000:]}")
@@ -275,6 +296,172 @@ def chroot_plan_trace(steps: Iterable[Step]) -> list[str]:
             continue
         lines.append(" ".join([PurePosixPath(argv[0]).name, *argv[1:]]))
     return lines
+
+
+# What `50-dryrun-setup` stubs, and for the same reasons. `tee` is absent: the
+# layer writes real files with it, and the assertions about those files are
+# what the suite exists for.
+SETUP_SHIMS = [
+    "sudo",
+    "pacman",
+    "yay",
+    "git",
+    "systemctl",
+    "usermod",
+    "chsh",
+    "makepkg",
+    "swww",
+    "fc-cache",
+    "flatpak",
+    "lsusb",
+    "rm",
+    "cp",
+    # 50-dryrun-setup deliberately lets sed run for real, because it asserts
+    # what the files end up containing. This harness asserts what was *run*, so
+    # here it is stubbed like everything else.
+    "sed",
+    "rm",
+]
+
+SETUP_RUNNER = """#!/usr/bin/env bash
+# Runs inside the container: the post-install layer, as the user would run it.
+set -uo pipefail
+
+export HOME=/home/{user} USER={user}
+export SHIM_BIN=/work/shims SHIM_LOG=/work/shim.log
+mkdir -p "$HOME"
+: > "$SHIM_LOG"
+for c in {shims}; do
+  cp /work/shims/shim "/work/shims/$c"
+  chmod +x "/work/shims/$c"
+done
+export PATH="/work/shims:$PATH"
+
+# %b, not %s: the answers arrive with \\n escapes and the reads need real
+# newlines. A read that hits EOF instead returns non-zero, and `set -e` ends
+# the run at the editor prompt with an empty trace.
+# The log is truncated before each run, so what is left at the end is the
+# last run's -- which is the one a second-run test wants to look at.
+for run in $(seq 1 {runs}); do
+  : > "$SHIM_LOG"
+  printf '%b' "{answers}" | bash /work/setup.sh > "/work/run$run.log" 2>&1
+  echo "status=$?" > /work/status
+done
+chmod -R a+rwX /work 2>/dev/null || true
+"""
+
+
+def setup_trace(
+    config: Config,
+    work: Path,
+    *,
+    answers: str = "1\\n",
+    env: Mapping[str, str] | None = None,
+    runs: int = 1,
+) -> list[str]:
+    """Trace the post-install layer -- `install-arch.sh`'s third.
+
+    Same container as the chroot layer, and the same reason: it writes into a
+    home directory and runs an installer that expects one. `50-dryrun-setup`
+    asserts what the files end up containing; this asserts what was run.
+    """
+    work.mkdir(parents=True, exist_ok=True)
+    shims = work / "shims"
+    shims.mkdir(exist_ok=True)
+    shutil.copy(SHIM, shims / "shim")
+    (shims / "shim").chmod(0o755)
+
+    extracted = subprocess.run(
+        ["bash", str(EXTRACT), str(INSTALLER), str(work)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if extracted.returncode != 0:
+        raise TraceFailed(f"extraction failed: {extracted.stderr.strip()}")
+
+    (work / "run.sh").write_text(
+        SETUP_RUNNER.format(
+            user=config.username,
+            shims=" ".join(SETUP_SHIMS),
+            answers=answers.replace("\n", "\\n"),
+            runs=runs,
+        ),
+        encoding="utf-8",
+    )
+    docker = ["docker", "run", "--rm", "--network", "none"]
+    for name, value in (env or {}).items():
+        docker += ["-e", f"{name}={value}"]
+    container = subprocess.run(
+        [*docker, "-v", f"{work}:/work", "archlinux:base", "bash", "/work/run.sh"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    status = work / "status"
+    if not status.is_file():
+        # Almost always docker itself rather than the script: a busy daemon, a
+        # missing image, a broken veth. Say which, or the next person spends an
+        # afternoon on the installer instead.
+        raise TraceFailed(
+            f"the container produced no result (docker exited "
+            f"{container.returncode}): {container.stderr.strip()[:500]}"
+        )
+    if status.read_text(encoding="utf-8").strip() != "status=0":
+        log = (work / "run.log").read_text(encoding="utf-8")
+        raise TraceFailed(f"the post-install layer exited non-zero:\n{log[-2000:]}")
+    return post_normalise(
+        without_sudo_echo(
+            commands_only(
+                normalise((work / "shim.log").read_text(encoding="utf-8"), work)
+            )
+        )
+    )
+
+
+# The ~/.config backup carries a timestamp, so the two sides can never agree on
+# it: the bash takes it from `date`, and a plan may not read the clock. Both
+# are reduced to the same placeholder.
+BACKUP_SUFFIX = re.compile(r"\.config\.backup-\S+")
+BACKUP_PLACEHOLDER = ".config.backup-<stamp>"
+
+
+def post_normalise(trace: list[str]) -> list[str]:
+    return [BACKUP_SUFFIX.sub(BACKUP_PLACEHOLDER, line) for line in trace]
+
+
+def without_sudo_echo(trace: list[str]) -> list[str]:
+    """Collapse the shim's `sudo` double-log.
+
+    The sudo stub drops its own name and `exec`s the rest, so a shimmed command
+    run under sudo is logged twice: once as `sudo pacman ...` and once as
+    `pacman ...`. The second line is the shim seeing itself.
+    """
+    collapsed: list[str] = []
+    for line in trace:
+        if collapsed and collapsed[-1] == f"sudo {line}":
+            continue
+        collapsed.append(line)
+    return collapsed
+
+
+# Steps whose bash counterpart spawns nothing a shim can see: `tee` stands in
+# for a shell redirection, and HyDE's installer is invoked by path rather than
+# through PATH. Dropped from the plan side before comparing, and asserted
+# directly in test_post.py instead.
+INVISIBLE = ("tee", "install.sh")
+
+
+def post_plan_trace(steps: Iterable[Step]) -> list[str]:
+    """A post-install plan in the shape the traced layer produces."""
+    return post_normalise(
+        [
+            step.trace()
+            for step in steps
+            if PurePosixPath(step.argv[0]).name not in INVISIBLE
+        ]
+    )
 
 
 def bash_env(config: Config) -> dict[str, str]:

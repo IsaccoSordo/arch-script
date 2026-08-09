@@ -14,6 +14,7 @@ import pytest
 
 from arch_installer import prompts
 from arch_installer.config import Disk
+from arch_installer.packages import EDITORS
 
 DISKS = [
     Disk(name="/dev/nvme9n9", size="931.5G", model="Fake NVMe", transport="nvme"),
@@ -234,6 +235,63 @@ def test_a_disk_is_not_offered_twice(answers: list[str]) -> None:
     )
     assert [s.device for s in chosen] == ["/dev/sdz"]
     assert not answers
+
+
+# ── Editors ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("answer", "packages"),
+    [
+        ("", ("visual-studio-code-bin",)),
+        ("1", ("visual-studio-code-bin",)),
+        ("3", ("zed",)),
+        ("1 3", ("visual-studio-code-bin", "zed")),
+        ("1,3", ("visual-studio-code-bin", "zed")),
+        ("3, 4", ("zed", "emacs")),
+        # A repeat installs one editor, not two, and the first still wins.
+        ("3 3 1", ("zed", "visual-studio-code-bin")),
+    ],
+)
+def test_the_editor_picker_takes_lists_and_ranges(
+    answers: list[str], answer: str, packages: tuple[str, ...]
+) -> None:
+    answers.append(answer)
+    assert prompts.select_editors() == packages
+
+
+@pytest.mark.parametrize("answer", ["0", "99", "banana", "-1"])
+def test_an_unusable_editor_answer_falls_back(answers: list[str], answer: str) -> None:
+    """A machine with no editor installed is a machine you cannot fix from."""
+    answers.append(answer)
+    assert prompts.select_editors() == ("visual-studio-code-bin",)
+
+
+def test_all_installs_every_editor(answers: list[str]) -> None:
+    answers.append("all")
+    assert len(prompts.select_editors()) == len(EDITORS)
+
+
+# ── The wheel ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("y", True),
+        ("Y", True),
+        ("yes", True),
+        ("n", False),
+        ("", False),
+        ("later", False),
+    ],
+)
+def test_the_wheel_question_takes_a_short_yes(
+    answers: list[str], answer: str, expected: bool
+) -> None:
+    """Unlike the wipe confirmations. Nothing here destroys anything."""
+    answers.append(answer)
+    assert prompts.confirm_wheel("046d:c267", "trueforce") is expected
 
 
 # ── Passwords ───────────────────────────────────────────────────────────────

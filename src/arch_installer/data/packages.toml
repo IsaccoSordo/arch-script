@@ -72,3 +72,82 @@ fallback = ["mesa"]
 # ── Bootloader ──────────────────────────────────────────────────────────────
 grub_efi = ["grub", "efibootmgr"]
 grub_bios = ["grub"]
+
+# ── Post-install, after the first reboot ────────────────────────────────────
+
+# The host stays minimal: language runtimes belong in containers, so what is
+# installed here is what builds and runs them.
+dev = [
+  "git",
+  "docker",
+  "docker-compose",
+  "docker-buildx",
+  "python",
+  "python-pip",
+  "jq",
+  "yq",
+]
+
+cli = [
+  "zsh",
+  "starship",
+  "eza",
+  "bat",
+  "fd",
+  "ripgrep",
+  "fzf",
+  "zoxide",
+  "btop",
+  "fastfetch",
+]
+
+# What HyDE does not bring: a browser, a file manager and its thumbnailers,
+# media players, and the keyring libsecret clients expect to find.
+apps = [
+  "firefox",
+  "thunar",
+  "thunar-archive-plugin",
+  "thunar-volman",
+  "tumbler",
+  "ffmpegthumbnailer",
+  "gvfs",
+  "gvfs-mtp",
+  "file-roller",
+  "mpv",
+  "imv",
+  "gnome-keyring",
+  "libsecret",
+  "usbutils",
+]
+
+# Axis and force-feedback test tools, useful whatever the wheel is.
+wheel_tools = ["joyutils", "evtest"]
+
+[aur]
+# Built by yay from the AUR, which is why they are separate: 30-packages
+# resolves these against the AUR rather than the official repositories.
+yay_bootstrap = ["yay"]
+oversteer = ["oversteer"]
+
+# One package per force-feedback driver. Which one a wheel needs is not
+# guessable from the brand, and the mapping lives in plan/post.py next to the
+# USB ids it keys off.
+[aur.wheel_drivers]
+trueforce = "logi-wheel-gui"
+new-lg4ff = "new-lg4ff-dkms-git"
+tmff2 = "hid-tmff2-dkms-git"
+fanatecff = "hid-fanatecff-dkms"
+simagic = "simagic-ff-dkms"
+pidff = "universal-pidff-dkms-git"
+
+[editors]
+# Name, package and command, as one table per editor rather than three
+# parallel arrays. The bash held them as arrays indexed by the same number, and
+# `40-invariants` had to assert the three lengths matched -- drift meant
+# picking one editor and getting another, or an EDITOR pointing at a binary
+# that was never installed. A table cannot drift.
+"visual-studio-code-bin" = { name = "VS Code       (visual-studio-code-bin) [default]", command = "code" }
+"vscodium-bin" = { name = "VSCodium      (vscodium-bin)           [open-source VS Code build]", command = "codium" }
+"zed" = { name = "Zed           (zed)                    [fast, modern]", command = "zed" }
+"emacs" = { name = "Emacs         (emacs)", command = "emacs" }
+"sublime-text-4" = { name = "Sublime Text  (sublime-text-4)", command = "subl" }

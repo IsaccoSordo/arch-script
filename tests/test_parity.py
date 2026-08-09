@@ -24,6 +24,7 @@ from arch_installer.plan import (
     plan_secondary_disks,
     plan_secondary_ownership,
 )
+from arch_installer.plan.post import Observed, PostAnswers, plan_post
 from parity import (
     CONFIRM_WIPE,
     FAKE_NVME,
@@ -37,6 +38,8 @@ from parity import (
     chroot_trace,
     commands_only,
     plan_trace,
+    post_plan_trace,
+    setup_trace,
 )
 
 pytestmark = pytest.mark.skipif(not HAVE_BASH, reason="bash not available")
@@ -296,6 +299,107 @@ def test_no_password_reaches_the_command_line(tmp_path: Path) -> None:
     assert [s.stdin for s in steps if s.argv[-1] == "chpasswd"] == [
         "root:root-secret\n",
         "user:user-secret\n",
+    ]
+
+
+# ── The post-install layer ──────────────────────────────────────────────────
+
+# What the container can honestly answer "yes" to. yay is on PATH because the
+# shim put it there, HyDE is cloned fresh by the git stub, and the .zshrc it
+# writes carries no marker yet.
+FIRST_RUN = Observed(has_yay=True, pam_files=("/etc/pam.d/login",))
+
+
+@chroot
+def test_the_post_install_plan_issues_what_the_layer_issues(tmp_path: Path) -> None:
+    """507 lines, of which the package installs are the part worth proving.
+
+    Three kinds of line are dropped before comparing, and each is the port
+    rather than a discrepancy in it: reads that moved into `Observed`, file
+    writes the bash does with shell redirections, and HyDE's own installer,
+    which is invoked by path so no shim sees it.
+    """
+    config = Config(disk=FAKE_NVME, efi=True, username="tester")
+    plan = post_plan_trace(
+        plan_post(config, PostAnswers(), FIRST_RUN, "/home/tester/.config.backup-x")
+    )
+    trace = setup_trace(config, tmp_path)
+    assert plan == trace
+
+
+@chroot
+def test_the_wheel_path_matches(tmp_path: Path) -> None:
+    """A G923 PlayStation edition plugged in, and the user saying yes.
+
+    The case with no in-tree driver at all: without `logi-wheel-gui` the wheel
+    lands on hid-generic with no force feedback.
+    """
+    config = Config(disk=FAKE_NVME, efi=True, username="tester")
+    observed = Observed(
+        has_yay=True,
+        pam_files=("/etc/pam.d/login",),
+        wheel_id="046d:c267",
+        kernel="6.16.2-arch1",
+    )
+    answers = PostAnswers(setup_wheel=True)
+    plan = post_plan_trace(
+        plan_post(config, answers, observed, "/home/tester/.config.backup-x")
+    )
+    # "1" picks the default editor, "y" accepts the wheel, "" is the Enter
+    # after replugging it.
+    trace = setup_trace(config, tmp_path, answers="1\ny\n\n", env={"SHIM_WHEEL": "1"})
+    assert plan == trace
+    assert any("logi-wheel-gui" in line for line in trace)
+
+
+@chroot
+def test_a_second_run_issues_less_than_the_first(tmp_path: Path) -> None:
+    """Re-running after fixing one step is the normal way this gets used.
+
+    The second run must not re-clone HyDE or re-append the shell block. What
+    the files look like afterwards is `50-dryrun-setup`'s job; this is the
+    other half -- what was *run* the second time.
+    """
+    config = Config(disk=FAKE_NVME, efi=True, username="tester")
+    second = setup_trace(config, tmp_path, runs=2)
+    # HyDE is cloned once and converged on every run; the marker is in the
+    # .zshrc by now, so nothing appends to it again.
+    assert not any(line.startswith("git clone") for line in second)
+    assert any("checkout --force" in line for line in second)
+
+    plan = post_plan_trace(
+        plan_post(
+            config,
+            PostAnswers(),
+            Observed(
+                has_yay=True,
+                has_hyde_checkout=True,
+                zshrc_configured=True,
+                pam_files=(),
+            ),
+            "/home/tester/.config.backup-x",
+        )
+    )
+    assert plan == second
+
+
+@chroot
+def test_the_package_sets_have_not_drifted(tmp_path: Path) -> None:
+    """data/packages.toml against the literals still in the bash.
+
+    Two copies of 69 package names exist until Phase 4 deletes one of them.
+    This is what stops them diverging in the meantime.
+    """
+    config = Config(disk=FAKE_NVME, efi=True, username="tester")
+    trace = setup_trace(config, tmp_path)
+    installs = [
+        line for line in trace if "pacman -S" in line or line.startswith("yay ")
+    ]
+    plan = post_plan_trace(
+        plan_post(config, PostAnswers(), FIRST_RUN, "/home/tester/.config.backup-x")
+    )
+    assert installs == [
+        line for line in plan if "pacman -S" in line or line.startswith("yay ")
     ]
 
 

@@ -60,6 +60,10 @@ case "$cmd" in
       done
       [[ -z "$dest" ]] && exit 0
       mkdir -p "$dest"
+      # A real clone leaves a .git behind, and the installer's "already cloned"
+      # guard tests for exactly that. Without it a second run re-clones, and a
+      # harness checking idempotency would be checking the stub instead.
+      mkdir -p "$dest/.git"
 
       # A HyDE checkout has to carry an install.sh, and running it has to leave
       # behind the files the installer then edits. Anything less and the sed

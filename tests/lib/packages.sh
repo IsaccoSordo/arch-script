@@ -41,6 +41,35 @@ collect_packages() {
   ' "$@" | sort -u
 }
 
+# collect_packages_toml <packages.toml> -- every name in the Python port's
+# package data.
+#
+# The bash lists are scraped because they are shell; this one is read, because
+# it is data. Both are checked while both exist: two copies of 80-odd package
+# names live in this repo until Phase 4 deletes the bash, and a name that is
+# renamed upstream has to be caught in whichever copy an install reads.
+collect_packages_toml() {
+  local data="$1"
+  [[ -f "$data" ]] || return 0
+  python3 - "$data" <<'PY' | sort -u
+import sys, tomllib
+
+with open(sys.argv[1], "rb") as handle:
+    table = tomllib.load(handle)
+
+names = []
+for group in ("sets", "aur"):
+    for value in table.get(group, {}).values():
+        if isinstance(value, list):
+            names += value
+        elif isinstance(value, dict):
+            # aur.wheel_drivers: token -> package
+            names += [v for v in value.values() if isinstance(v, str)]
+names += list(table.get("editors", {}))
+print("\n".join(names))
+PY
+}
+
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   collect_packages "$@"
 fi

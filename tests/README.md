@@ -205,6 +205,12 @@ file writes are dropped: the bash writes files with shell redirections, and
 `echo x > /etc/f` spawns nothing a shim can see. What gets written is asserted
 directly instead, in `tests/test_invariants.py`.
 
+The post-install layer traces the same way, across three of the four scenarios
+`50-dryrun-setup` covers: a first run, a second run, and a wheel plugged in.
+The two suites are complements — that one asserts what the files end up
+containing, this one asserts what was run — which is why the shims differ
+between them. `sed` runs for real in `50-dryrun-setup` and is stubbed here.
+
 `tests/test_layering.py` and `tests/test_stdlib_only.py` assert the two rules
 the port cannot be allowed to lose: `input()` only in `prompts.py`,
 `subprocess` only in `run.py`, and no third-party import anywhere — the ISO has

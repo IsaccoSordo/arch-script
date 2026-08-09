@@ -15,9 +15,8 @@ the secret is the one being run.
 from __future__ import annotations
 
 from arch_installer.config import Config
+from arch_installer.packages import SETS
 from arch_installer.steps import Step
-
-from .base import PACKAGES
 
 # Groups the created user needs to be a normal desktop user: wheel for sudo,
 # the rest for hardware access without a seat manager in the way.
@@ -163,7 +162,7 @@ def _plan_drivers(config: Config) -> list[Step]:
     if "nvidia" in config.gpus:
         steps += [
             _chroot(
-                ["pacman", "-S", "--noconfirm", "--needed", *PACKAGES["nvidia"]],
+                ["pacman", "-S", "--noconfirm", "--needed", *SETS["nvidia"]],
                 "Install the NVIDIA drivers",
             ),
             _chroot(
@@ -185,21 +184,21 @@ def _plan_drivers(config: Config) -> list[Step]:
     if "amd" in config.gpus:
         steps.append(
             _chroot(
-                ["pacman", "-S", "--noconfirm", "--needed", *PACKAGES["amd"]],
+                ["pacman", "-S", "--noconfirm", "--needed", *SETS["amd"]],
                 "Install the AMD drivers",
             )
         )
     if "intel" in config.gpus:
         steps.append(
             _chroot(
-                ["pacman", "-S", "--noconfirm", "--needed", *PACKAGES["intel"]],
+                ["pacman", "-S", "--noconfirm", "--needed", *SETS["intel"]],
                 "Install the Intel drivers",
             )
         )
     if not config.gpus:
         steps.append(
             _chroot(
-                ["pacman", "-S", "--noconfirm", "--needed", *PACKAGES["fallback"]],
+                ["pacman", "-S", "--noconfirm", "--needed", *SETS["fallback"]],
                 "Install mesa, which covers a virtual machine or an unknown GPU",
             )
         )
@@ -216,7 +215,7 @@ def _plan_bootloader(config: Config) -> list[Step]:
     if config.efi:
         steps = [
             _chroot(
-                ["pacman", "-S", "--noconfirm", *PACKAGES["grub_efi"]],
+                ["pacman", "-S", "--noconfirm", *SETS["grub_efi"]],
                 "Install GRUB and efibootmgr",
             ),
             _chroot(
@@ -232,7 +231,7 @@ def _plan_bootloader(config: Config) -> list[Step]:
     else:
         steps = [
             _chroot(
-                ["pacman", "-S", "--noconfirm", *PACKAGES["grub_bios"]],
+                ["pacman", "-S", "--noconfirm", *SETS["grub_bios"]],
                 "Install GRUB",
             ),
             _chroot(

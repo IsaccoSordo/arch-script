@@ -28,7 +28,17 @@ if [[ -n "${SKIP_NETWORK:-}" ]]; then
   exit 0
 fi
 
-mapfile -t PKGS < <(collect_packages "$ROOT/install-arch.sh")
+# Both copies, while both exist. The bash is scraped because it is shell; the
+# port's data file is read, because it is data. Until Phase 4 deletes the bash
+# the two lists overlap almost entirely, and `sort -u` collapses that -- what
+# matters is that a name reachable by either implementation is checked.
+DATA="$ROOT/src/arch_installer/data/packages.toml"
+mapfile -t PKGS < <(
+  {
+    collect_packages "$ROOT/install-arch.sh"
+    collect_packages_toml "$DATA"
+  } | sort -u
+)
 
 if ((${#PKGS[@]} == 0)); then
   fail "extracted at least one package name" "the extractor matched nothing -- did the install command syntax change?"
@@ -36,6 +46,17 @@ if ((${#PKGS[@]} == 0)); then
   exit 1
 fi
 pass "extracted ${#PKGS[@]} package names"
+
+# A name only the port asks for is one the bash scraper would never see. If
+# this ever prints nothing, the TOML reader has silently stopped working.
+if [[ -f "$DATA" ]]; then
+  only_data=$(comm -13 \
+    <(collect_packages "$ROOT/install-arch.sh") \
+    <(collect_packages_toml "$DATA") | tr '\n' ' ')
+  if [[ -n "$only_data" ]]; then
+    echo "  … from data/packages.toml and nowhere else: ${only_data% }"
+  fi
+fi
 
 # Classify one package: silent if it is a real package, PROVIDES if it only
 # survives as someone else's `provides`, MISSING if neither.

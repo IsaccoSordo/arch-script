@@ -29,6 +29,10 @@ class Step:
     # /mnt/etc/fstab` is a pipeline, not an argv -- and inventing a second kind
     # of Step for it would cost more than this field does.
     stdout_append: str | None = None
+    # Directory to run in. Steps are spawned without a shell, so there is no
+    # `cd` to inherit: a command that only works from its own directory --
+    # `makepkg` in a build tree, HyDE's `./install.sh` -- has to say so.
+    cwd: str | None = None
 
     def __post_init__(self) -> None:
         if not self.argv:
@@ -62,4 +66,6 @@ class Step:
         the command does. `stdin` is not, because that is where passwords are.
         """
         shown = shlex.join(self.argv)
-        return f"{shown} >> {self.stdout_append}" if self.stdout_append else shown
+        if self.stdout_append:
+            shown = f"{shown} >> {self.stdout_append}"
+        return f"(cd {self.cwd} && {shown})" if self.cwd else shown
