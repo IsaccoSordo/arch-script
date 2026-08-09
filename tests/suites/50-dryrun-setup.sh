@@ -46,7 +46,7 @@ export SHIM_LOG=/work/shim.log
 mkdir -p "$HOME" /work
 : > "$SHIM_LOG"
 
-for c in sudo pacman yay git systemctl usermod chsh makepkg swww fc-cache flatpak; do
+for c in sudo pacman yay git systemctl usermod chsh makepkg swww fc-cache flatpak lsusb; do
   cp /work/shims/shim "/work/shims/$c"
   chmod +x "/work/shims/$c"
 done
@@ -73,13 +73,26 @@ mkdir -p "$HOME"
 echo "1" | bash /work/setup.sh > /work/run3.log 2>&1
 echo "run3=$?" >> /work/status
 
+# Fourth run: a wheel *is* plugged in and the user says yes. Exercises the
+# detection, the driver mapping and the install calls, all against stubs.
+export HOME=/home/tester-wheel
+export SHIM_WHEEL=1
+export SHIM_LOG=/work/shim-wheel.log
+unset HYDE_STUB_NO_LUA
+export SHIM_HYPRLAND_VERSION=0.57.0-1
+mkdir -p "$HOME"; : > "$SHIM_LOG"
+printf '1\ny\n\n' | bash /work/setup.sh > /work/run4.log 2>&1
+echo "run4=$?" >> /work/status
+
 # The container runs as root on a bind mount; without this the caller cannot
 # clean up its own temp directory.
 chmod -R a+rwX /work 2>/dev/null || true
 RUNNER
 chmod +x "$WORK/run.sh"
 
-docker run --rm -v "$WORK:/work" archlinux:base bash /work/run.sh >/dev/null 2>&1 || true
+# --network none: every external command is stubbed, so the run needs no
+# network -- and this keeps the suite working where docker's veth is broken.
+docker run --rm --network none -v "$WORK:/work" archlinux:base bash /work/run.sh >/dev/null 2>&1 || true
 
 if [[ ! -f "$WORK/status" ]]; then
   fail "post-install layer runs to completion" "container produced no result"
@@ -172,6 +185,47 @@ if [[ -f "$WORK/run3.log" ]]; then
     pass "the mismatch warns rather than aborting the run"
   else
     fail "the mismatch warns rather than aborting the run" "run3 exited ${run3:-?}"
+  fi
+fi
+
+# The wheel section: silent skip when nothing is plugged in, and no prompt --
+# an optional section must never block an unattended run.
+if [[ -f "$WORK/run1.log" ]]; then
+  if grep -q "No racing wheel detected" "$WORK/run1.log"; then
+    pass "wheel section skips cleanly when no wheel is present"
+  else
+    fail "wheel section skips cleanly when no wheel is present" \
+      "$(grep -iA2 "Racing Wheel" "$WORK/run1.log" | head -8)"
+  fi
+fi
+
+# With a G923 PS plugged in and the user saying yes: detected, mapped to the
+# right driver, and the install actually issued.
+if [[ -f "$WORK/run4.log" ]]; then
+  if grep -q "046d:c267 -> trueforce" "$WORK/run4.log"; then
+    pass "G923 PS is detected and mapped to the trueforce driver"
+  else
+    fail "G923 PS is detected and mapped to the trueforce driver" \
+      "$(grep -iA3 "Racing Wheel" "$WORK/run4.log" | head -10)"
+  fi
+
+  if grep -q "yay -S --noconfirm --needed logi-wheel-gui" "$WORK/shim-wheel.log" 2>/dev/null; then
+    pass "the driver package install is actually issued"
+  else
+    fail "the driver package install is actually issued" \
+      "$(grep -E "^yay" "$WORK/shim-wheel.log" 2>/dev/null | head -5)"
+  fi
+
+  if grep -q "yay -S --noconfirm --needed oversteer" "$WORK/shim-wheel.log" 2>/dev/null; then
+    pass "Oversteer is installed for a Logitech wheel"
+  else
+    fail "Oversteer is installed for a Logitech wheel" "not found in shim log"
+  fi
+
+  if [[ "${run4:-1}" == "0" ]]; then
+    pass "the wheel path completes without aborting the run"
+  else
+    fail "the wheel path completes without aborting the run" "$(tail -15 "$WORK/run4.log")"
   fi
 fi
 

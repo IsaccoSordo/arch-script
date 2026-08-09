@@ -10,6 +10,15 @@ cmd="$(basename "$0")"
 echo "$cmd $*" >> "${SHIM_LOG:-/dev/null}"
 
 case "$cmd" in
+  lsusb)
+    # Silent by default so the wheel section takes its "nothing plugged in"
+    # path. SHIM_WHEEL fakes a G923 PlayStation edition, the case with no
+    # in-tree driver at all.
+    [[ -n "${SHIM_WHEEL:-}" ]] && \
+      echo "Bus 001 Device 002: ID 046d:c267 Logitech, Inc. G923 Racing Wheel for PlayStation and PC"
+    exit 0
+    ;;
+
   pacman)
     # The installer asks pacman which Hyprland it got, to decide whether the
     # deployed config format still matches. Answer, so that branch runs.

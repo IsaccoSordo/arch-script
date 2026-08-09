@@ -1193,7 +1193,8 @@ sudo pacman -S --noconfirm --needed \
   mpv \
   imv \
   gnome-keyring \
-  libsecret
+  libsecret \
+  usbutils
 
 # gnome-keyring PAM auto-unlock: SDDM unlocks login keyring with the user
 # password at login (keyring password == user password by default). Without
@@ -1372,6 +1373,136 @@ if [[ -f "$HYDE_ZSHRC" ]]; then
   sed -i '/^export EDITOR=/d' "$HYDE_ZSHRC"
   echo "export EDITOR=${PRIMARY_EDITOR_CMD}" >> "$HYDE_ZSHRC"
   success "EDITOR set to: $PRIMARY_EDITOR_CMD"
+fi
+
+# ─── Optional: racing wheel force feedback ───────────────────────────────────
+# Optional and self-skipping: with no wheel plugged in this says so and moves
+# on without asking anything.
+#
+# Which driver a wheel needs is not guessable from the brand. Some wheels are
+# plug-and-play, some are claimed by no in-tree module at all and land on
+# hid-generic with zero force feedback (the G923 PlayStation edition), and
+# some work in-tree but only implement a fraction of the FF API. The mapping
+# below follows the compatibility table at
+# https://github.com/JacKeTUs/linux-steering-wheels
+header "Racing Wheel (optional)"
+
+# Driver token for a "vid:pid" USB id. Non-zero exit for anything unknown.
+wheel_driver_for() {
+  case "${1,,}" in
+    # Logitech G923. The PlayStation edition has no in-tree support at all;
+    # this driver also adds TrueForce, which nothing else on Linux offers.
+    046d:c266|046d:c267|046d:c26d|046d:c26e) echo "trueforce" ;;
+    # Logitech classics: in-tree hid-logitech drives them, but new-lg4ff
+    # implements most of the FF API rather than constant force alone.
+    046d:c24f|046d:c293|046d:c294|046d:c295|046d:c298|046d:c299|046d:c29a|046d:c29b|046d:c29c|046d:ca03)
+      echo "new-lg4ff" ;;
+    # G920 and G Pro: hid-logitech-hidpp, already in-tree.
+    046d:c262|046d:c272) echo "in-tree" ;;
+    # Thrustmaster TMX needs a separate out-of-tree module, unpackaged.
+    044f:b67f) echo "tminit" ;;
+    # Thrustmaster T248 / T300RS / TX / TS-XV.
+    044f:b696|044f:b66d|044f:b66e|044f:b66f|044f:b669) echo "tmff2" ;;
+    # Older Thrustmaster wheels are handled by in-tree hid-tmff.
+    044f:*) echo "in-tree" ;;
+    0eb7:*) echo "fanatecff" ;;
+    # Simagic speaks a PID variant with no PID descriptor. VID 0483 is
+    # STMicro and is shared, so Simagic and VRS split on product id.
+    0483:0522|3670:*) echo "simagic" ;;
+    # Everything PID-compliant: Moza, Cammus, Asetek, PXN, Lite Star,
+    # FFBeast, OpenFFBoard, Simucube, SimXperience, VRS.
+    346e:*|3416:*|2433:*|11ff:*|36e6:*|045b:*|1209:*|16d0:*|1fc9:*|0483:a355)
+      echo "pidff" ;;
+    *) return 1 ;;
+  esac
+}
+
+# True when kernel version string $1 is at least $2.$3. Takes the version as
+# an argument rather than calling uname, so it can be tested.
+kernel_at_least() {
+  local maj min
+  IFS=. read -r maj min _ <<< "${1%%-*}"
+  [[ "$maj" =~ ^[0-9]+$ && "$min" =~ ^[0-9]+$ ]] || return 1
+  (( maj > $2 || ( maj == $2 && min >= $3 ) ))
+}
+
+# True when a wheel is present and exposing force feedback.
+wheel_ff_active() {
+  local name ff
+  for name in /sys/class/input/event*/device/name; do
+    [[ -r "$name" ]] || continue
+    grep -qiE "wheel|racing|fanatec|moza|simucube|simagic|thrustmaster" "$name" 2>/dev/null || continue
+    ff="${name%/name}/capabilities/ff"
+    [[ -r "$ff" && "$(cat "$ff")" != "0" ]] && return 0
+  done
+  return 1
+}
+
+WHEEL_ID=""
+if ! command -v lsusb &>/dev/null; then
+  info "lsusb not available, skipping wheel detection"
+else
+  while read -r _id; do
+    if wheel_driver_for "$_id" >/dev/null 2>&1; then WHEEL_ID="$_id"; break; fi
+  done < <(lsusb 2>/dev/null | grep -oiE "[0-9a-f]{4}:[0-9a-f]{4}")
+fi
+
+if [[ -z "$WHEEL_ID" ]]; then
+  info "No racing wheel detected, skipping"
+else
+  WHEEL_DRIVER="$(wheel_driver_for "$WHEEL_ID")"
+  success "Racing wheel detected: ${WHEEL_ID} -> ${WHEEL_DRIVER}"
+
+  # hid-universal-pidff landed in 6.15; older kernels need the DKMS build.
+  if [[ "$WHEEL_DRIVER" == "pidff" ]] && kernel_at_least "$(uname -r)" 6 15; then
+    WHEEL_DRIVER="in-tree"
+    info "Kernel $(uname -r) has hid-universal-pidff built in"
+  fi
+
+  if [[ "$WHEEL_DRIVER" == "in-tree" ]]; then
+    info "This wheel is supported by the kernel already. No driver to install."
+  fi
+
+  info "Installs the force feedback driver where one is needed, plus jstest and evtest."
+  read -rp "  Set up the wheel now? [y/N]: " _wheel_ans
+
+  if [[ "${_wheel_ans,,}" == "y" || "${_wheel_ans,,}" == "yes" ]]; then
+    case "$WHEEL_DRIVER" in
+      trueforce)  yay -S --noconfirm --needed logi-wheel-gui ;;
+      new-lg4ff)  yay -S --noconfirm --needed new-lg4ff-dkms-git ;;
+      tmff2)      yay -S --noconfirm --needed hid-tmff2-dkms-git ;;
+      fanatecff)  yay -S --noconfirm --needed hid-fanatecff-dkms ;;
+      simagic)    yay -S --noconfirm --needed simagic-ff-dkms ;;
+      pidff)      yay -S --noconfirm --needed universal-pidff-dkms-git ;;
+      tminit)
+        warn "Thrustmaster TMX needs a driver that is not packaged for Arch:"
+        warn "  https://github.com/NKkrisz/Thrustmaster_TMX_Linux_Driver"
+        ;;
+      in-tree)    : ;;
+    esac
+
+    # Axis and force feedback test tools, useful whatever the wheel.
+    sudo pacman -S --noconfirm --needed joyutils evtest
+    # Oversteer configures Logitech wheels specifically.
+    if [[ "$WHEEL_ID" == 046d:* ]]; then
+      yay -S --noconfirm --needed oversteer
+    fi
+
+    warn "Unplug and replug the wheel so the new driver claims it."
+    read -rp "  Press Enter once done: " _
+
+    if wheel_ff_active; then
+      success "Wheel bound, force feedback active"
+    else
+      warn "No force feedback detected yet. A reboot usually settles a fresh DKMS build."
+      warn "  Check with: cat /sys/class/input/event*/device/capabilities/ff"
+    fi
+
+    info "Test axes and forces with: jstest /dev/input/js0   and   fftest /dev/input/event*"
+    info "Wheels also need Steam Input turned OFF per game (Properties > Controller)"
+  else
+    info "Skipped. Re-run any time with: bash ~/setup.sh"
+  fi
 fi
 
 # ─── Auto-launch Hyprland via uwsm on TTY1 (HyDE installs uwsm) ──────────────

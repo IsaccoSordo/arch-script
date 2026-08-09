@@ -133,6 +133,27 @@ bash ~/setup.sh
 
 This is interactive. You will be asked to pick editor(s), and HyDE's own installer will run with its own prompts (say **YES** when it asks about NVIDIA, defaults are fine otherwise).
 
+### Racing wheel (optional)
+
+If a racing wheel is plugged in, the script offers to set it up. With nothing plugged in it says so and moves on without asking — the step never blocks a run.
+
+Force feedback on Linux is not uniform: some wheels are plug-and-play, some are claimed by no in-tree driver at all and land on `hid-generic` with no forces whatsoever, and some work in-tree but implement only a fraction of the FF API. The script identifies the wheel by USB id and installs what that model actually needs:
+
+| Wheels | Driver | Source |
+| :--- | :--- | :--- |
+| Logitech G923 (PlayStation + Xbox) | `logitech-trueforce` | AUR — force feedback *and* TrueForce; the PS edition has no in-tree support at all |
+| Logitech G29, G27, G25, DFGT, MOMO, Driving Force | `new-lg4ff` | AUR — far more of the FF API than in-tree |
+| Logitech G920, G Pro | `hid-logitech-hidpp` | in-tree, nothing installed |
+| Thrustmaster T248, T300RS, TX, TS-XV | `hid-tmff2` | AUR |
+| Thrustmaster (older) | `hid-tmff` | in-tree |
+| Fanatec CSL / DD / ClubSport / Podium | `hid-fanatecff` | AUR |
+| Simagic Alpha / EVO | `simagic-ff` | AUR |
+| Moza, Cammus, Asetek, PXN, Simucube, VRS, FFBeast, OpenFFBoard | `hid-universal-pidff` | in-tree on 6.15+, AUR below that |
+
+It also installs `jstest`/`evtest` for testing axes and forces, adds Oversteer for Logitech wheels, then prompts you to replug and verifies force feedback actually came up.
+
+Device mapping follows the compatibility table at [JacKeTUs/linux-steering-wheels](https://github.com/JacKeTUs/linux-steering-wheels).
+
 Reboot once more. Hyprland will launch automatically. Key HyDE shortcuts:
 
 - `SUPER + Return`: terminal

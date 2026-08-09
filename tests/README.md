@@ -49,11 +49,21 @@ root and starts partitioning. `tests/lib/functions.sh` lifts a single function
 out of the file with `awk` and `eval`s it, so the pure helpers can be called
 with real arguments.
 
-Worth doing for these two because they decide the partition table:
-`swap_mib "0"` returning anything but 0 means a zero-length swap partition on
-a disk that has already been wiped. The suite also asserts that garbage
-(`8GB`, `4.5G`, `-4G`) is *rejected*, since a mis-parsed size fails after the
-wipe rather than before it.
+Worth doing for these because they decide the partition table and the wheel
+driver: `swap_mib "0"` returning anything but 0 means a zero-length swap
+partition on a disk that has already been wiped. The suite also asserts that
+garbage (`8GB`, `4.5G`, `-4G`) is *rejected*, since a mis-parsed size fails
+after the wipe rather than before it.
+
+`wheel_driver_for` gets a case per brand family — Logitech, Thrustmaster,
+Fanatec, Simagic, and the PID-compliant group (Moza, Cammus, Asetek, PXN,
+Simucube, VRS). Picking wrong means a wheel with no force feedback. Two cases
+earn their place specifically: VID `0483` is STMicro and shared, so Simagic
+(`0522`) and VRS (`a355`) must split on product id; and a Logitech *mouse*
+(`046d:c084`) must be rejected rather than treated as a wheel.
+
+`kernel_at_least` decides whether `hid-universal-pidff` is already in-tree
+(6.15+) or needs the DKMS build.
 
 ### 30-packages
 
@@ -117,6 +127,15 @@ A third run uses `HYDE_STUB_NO_LUA=1` and `SHIM_HYPRLAND_VERSION=0.57.0-1` to
 fake a pre-Lua HyDE landing on a Hyprland that no longer reads `.conf`, and
 asserts the config-format check catches it, says so at the end, and warns
 rather than aborting.
+
+A fourth run sets `SHIM_WHEEL=1` so `lsusb` reports a G923 PlayStation edition
+and answers `y` to the prompt, covering the optional wheel section end to end:
+detection, driver mapping, and the install commands actually being issued. The
+first run covers the opposite case — no wheel plugged in must skip silently and
+without prompting, or an unattended run would block forever.
+
+All container runs use `--network none`. Nothing in them needs network, and it
+keeps the suites working on hosts where docker's `veth` setup is broken.
 
 This is the suite that protects edits to the HyDE and Hyprland sections.
 

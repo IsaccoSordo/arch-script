@@ -22,7 +22,9 @@ run_shellcheck() {
   if command -v shellcheck >/dev/null 2>&1; then
     (cd "$BUILD" && shellcheck -s bash --severity="$SEVERITY" -f gcc ./*.sh)
   elif command -v docker >/dev/null 2>&1; then
-    docker run --rm -v "$BUILD:/mnt" -w /mnt koalaman/shellcheck:stable \
+    # --network none: linting needs no network, and it keeps the suite working
+    # on hosts where docker's veth setup is broken.
+    docker run --rm --network none -v "$BUILD:/mnt" -w /mnt koalaman/shellcheck:stable \
       -s bash --severity="$SEVERITY" -f gcc ./*.sh
   else
     return 127

@@ -37,29 +37,39 @@ if ((${#PKGS[@]} == 0)); then
 fi
 pass "extracted ${#PKGS[@]} package names"
 
-if ! command -v docker >/dev/null 2>&1; then
-  skip "repo resolution" "docker not available"
+# Classify one package: silent if it is a real package, PROVIDES if it only
+# survives as someone else's `provides`, MISSING if neither.
+CLASSIFY='for p in PKGLIST; do
+    if pacman -Si "$p" >/dev/null 2>&1; then
+      continue
+    elif pacman -S --print --noconfirm "$p" >/dev/null 2>&1; then
+      echo "PROVIDES $p"
+    else
+      echo "MISSING $p"
+    fi
+  done'
+
+rc=0
+if command -v pacman >/dev/null 2>&1 && [[ -f /etc/arch-release ]]; then
+  # On an Arch host, resolve against the local sync database directly. Faster
+  # than a container, and it works when docker networking is unavailable.
+  # Uses whatever the db already has -- syncing needs root.
+  echo "  … resolving against the host pacman database"
+  report=$(eval "${CLASSIFY/PKGLIST/${PKGS[*]}}") || rc=$?
+elif command -v docker >/dev/null 2>&1; then
+  # The archlinux image ships no multilib section at all, so it has to be
+  # added rather than uncommented -- the installer's own sed targets a real
+  # Arch pacman.conf, which does carry the commented block.
+  report=$(docker run --rm archlinux:base sh -c "
+    printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+    pacman -Sy --noconfirm >/dev/null 2>&1 || exit 90
+    ${CLASSIFY/PKGLIST/${PKGS[*]}}
+  ") || rc=$?
+else
+  skip "repo resolution" "no pacman and no docker"
   suite_summary
   exit 0
 fi
-
-# The archlinux image ships no multilib section at all, so it has to be added
-# rather than uncommented -- the installer's own sed targets a real Arch
-# pacman.conf, which does carry the commented block.
-report=$(docker run --rm archlinux:base sh -c "
-  printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
-  pacman -Sy --noconfirm >/dev/null 2>&1 || exit 90
-  for p in ${PKGS[*]}; do
-    if pacman -Si \"\$p\" >/dev/null 2>&1; then
-      continue                                   # real package, nothing to say
-    elif pacman -S --print --noconfirm \"\$p\" >/dev/null 2>&1; then
-      echo \"PROVIDES \$p\"                       # installable, but renamed away
-    else
-      echo \"MISSING \$p\"
-    fi
-  done
-")
-rc=$?
 
 if ((rc == 90)); then
   fail "sync repos in container" "pacman -Sy failed (network or mirror problem)"
