@@ -74,6 +74,9 @@ Each one corresponds to a way a real install could hurt someone.
   `keep` means the data survives, so nothing in that path may be destructive.
 - Passwords never reach argv, are never printed, and do reach `chpasswd`.
   The last part matters: a test that only checks absence passes on an empty plan.
+- No password plans no `chpasswd`.
+  Given an empty line it answers "No password has been supplied" and exits 1, and that is every unattended run, since a config file carries no passwords.
+  The account is left locked instead, and the closing message says which one and how to open it.
 - `linux-headers` and `python` ship with the base system.
   The first because `nvidia-dkms` builds a module at install time, the second because the layer that runs inside `arch-chroot` is Python and neither `base` nor `base-devel` pulls it.
 - Everything in the chroot runs in the chroot.
@@ -97,7 +100,13 @@ It still moves the checkout onto the wanted ref, because before that a second ru
 
 ## What is still not covered
 
-`test_qemu.py` is the answer to this, and it has not been run to completion.
-Until it passes, nothing here proves that a plan which issues the right commands produces a machine that boots.
-Every other test checks what the installer would do.
-That is strong evidence and not proof: it cannot catch a wrong order of two independent steps, or a missing `sync`.
+`test_qemu.py` passes, and it covers one install: BIOS, no swap, no secondary disk, no GPU driver.
+The first thing it caught was `chpasswd` refusing an empty password, which failed the run two steps from the end, on a disk already wiped, installed onto and given a bootloader.
+Every other test checks what the installer would do, which cannot catch a wrong order of two independent steps or a missing `sync`.
+
+The UEFI path is not run.
+That leaves the ESP, `grub-install --target=x86_64-efi` and the `/boot` line in fstab checked as a plan and never as a disk, and it is the path most machines take.
+Booting one needs OVMF and a config with `efi = true`.
+
+Neither is the post-install layer.
+It runs on the installed system, as the user, and pulls HyDE and the AUR down with it.

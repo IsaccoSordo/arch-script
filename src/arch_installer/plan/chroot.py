@@ -262,13 +262,26 @@ def _plan_bootloader(config: Config) -> list[Step]:
 
 
 def _plan_users(config: Config, root_password: str, user_password: str) -> list[Step]:
-    """Set the root password, create the user, and let wheel use sudo."""
-    return [
-        Step(
-            argv=["arch-chroot", "/mnt", "chpasswd"],
-            why="Set the root password",
-            stdin=f"root:{root_password}\n",
-        ),
+    """Set the root password, create the user, and let wheel use sudo.
+
+    An empty password plans no `chpasswd` at all, rather than one fed an empty
+    line. Given one, `chpasswd` answers "No password has been supplied" and
+    exits 1, which stops the plan two steps from the end -- on a disk that has
+    already been wiped, installed onto and given a bootloader. That is the
+    unattended path every time: a config file carries no passwords and never
+    will, so it has none to hand over. The account is left locked, the way
+    `pacstrap` left root, and `install()` says so on the way out.
+    """
+    steps: list[Step] = []
+    if root_password:
+        steps.append(
+            Step(
+                argv=["arch-chroot", "/mnt", "chpasswd"],
+                why="Set the root password",
+                stdin=f"root:{root_password}\n",
+            )
+        )
+    steps.append(
         _chroot(
             [
                 "useradd",
@@ -280,12 +293,17 @@ def _plan_users(config: Config, root_password: str, user_password: str) -> list[
                 config.username,
             ],
             f"Create {config.username}, with a home directory and zsh",
-        ),
-        Step(
-            argv=["arch-chroot", "/mnt", "chpasswd"],
-            why=f"Set the password for {config.username}",
-            stdin=f"{config.username}:{user_password}\n",
-        ),
+        )
+    )
+    if user_password:
+        steps.append(
+            Step(
+                argv=["arch-chroot", "/mnt", "chpasswd"],
+                why=f"Set the password for {config.username}",
+                stdin=f"{config.username}:{user_password}\n",
+            )
+        )
+    steps += [
         _chroot(
             [
                 "sed",
@@ -300,3 +318,4 @@ def _plan_users(config: Config, root_password: str, user_password: str) -> list[
             "Start NetworkManager at boot, so the machine has a network",
         ),
     ]
+    return steps

@@ -168,7 +168,7 @@ pip install '.[dev]'
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
-231 of them.
+232 of them.
 Finding out whether an installer works by running it costs a machine and half an hour, so most of the checking happens without one.
 
 Nothing runs a command it has not written down first.
@@ -192,9 +192,11 @@ The rest checks the things that would ruin someone's day: passwords never reachi
 
 Worth knowing before you point this at a disk you care about.
 
-The end-to-end test does not pass yet.
-`pytest -m qemu` is written and wired up to boot the ISO, install into a virtual disk and then boot that disk, but it has never been run to completion.
-Everything else in the suite checks what the installer would do, which is a weaker claim than the disk booting afterwards.
+The end-to-end test covers a BIOS install and nothing else.
+`pytest -m qemu` boots the ISO, installs into a virtual disk and boots that disk to a login prompt, in about two and a half minutes on a machine with KVM.
+It installs with `efi = false`, so on the UEFI path the ESP, `grub-install --target=x86_64-efi` and the `/boot` line in fstab are still only checked as a plan, which is a weaker claim than the disk booting afterwards.
+The desktop is not in it at all.
+HyDE deploys after the first login, from `~/setup.sh`, and no test has ever run that stage.
 
 There is no rollback.
 If it dies in the middle you are reinstalling, not recovering.

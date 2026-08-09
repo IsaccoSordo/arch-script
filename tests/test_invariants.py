@@ -450,6 +450,20 @@ def test_the_passwords_do_reach_the_install() -> None:
     assert fed == ["root:s3cret-root-pw\n", "user:s3cret-user-pw\n"]
 
 
+def test_no_password_plans_no_chpasswd() -> None:
+    """An empty password is not a password, and chpasswd says so late.
+
+    Handed an empty line it answers "No password has been supplied" and exits
+    1, which stops the plan with the disk already wiped, installed onto and
+    given a bootloader. That is every unattended run, since a config file
+    carries no passwords. So the step is not planned, the account is left
+    locked, and the user is still created.
+    """
+    steps = plan(LAYOUTS[0], "", "")
+    assert [s for s in steps if s.argv[-1] == "chpasswd"] == []
+    assert any("useradd" in step.argv for step in steps)
+
+
 # ── Structure ───────────────────────────────────────────────────────────────
 #
 # Properties of how the installer is put together rather than of one plan: what

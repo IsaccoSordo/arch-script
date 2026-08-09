@@ -171,14 +171,15 @@ def install(args: argparse.Namespace) -> int:
 
     from .config import ConfigError, load
     from .plan import PlanError, plan
-    from .prompts import Aborted, header, info, success
+    from .prompts import Aborted, header, info, success, warn
     from .run import execute, format_plan
 
     try:
         if args.config:
-            # A config file carries no passwords, and never will. An unattended
-            # run plans the whole install and leaves the two chpasswd steps
-            # with nothing to say.
+            # A config file carries no passwords, and never will. So an
+            # unattended run plans no chpasswd at all -- see `_plan_users`,
+            # which will not hand one an empty line -- and finishes with both
+            # accounts locked. The closing message below says how to open them.
             config, root_password, user_password = load(Path(args.config)), "", ""
         else:
             config, root_password, user_password = collect()
@@ -203,6 +204,23 @@ def install(args: argparse.Namespace) -> int:
 
     header("Installation Complete")
     success(f"Base system installed on {config.disk}")
+    if not root_password or not user_password:
+        # Only reachable from --config, which has no passwords to give. Said
+        # here rather than left to be discovered at a login prompt on a machine
+        # that will not accept any password, since the fix needs the ISO that
+        # is still booted right now.
+        locked = [
+            name
+            for name, given in (
+                ("root", root_password),
+                (config.username, user_password),
+            )
+            if not given
+        ]
+        state = "those accounts are" if len(locked) > 1 else "that account is"
+        print("")
+        warn(f"No password was set for {' and '.join(locked)}; {state} locked.")
+        warn("  Set one before rebooting: arch-chroot /mnt passwd USER")
     print("")
     info("Next steps:")
     print("  1. umount -R /mnt && reboot")
