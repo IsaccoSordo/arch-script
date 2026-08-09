@@ -12,6 +12,7 @@ below corresponds to a way a real install could hurt someone.
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -250,6 +251,41 @@ def test_the_headers_ship_with_the_kernel() -> None:
     pacstrap = next(s for s in plan_base(LAYOUTS[0]) if s.command == "pacstrap")
     assert "linux-headers" in pacstrap.argv
     assert "linux" in pacstrap.argv
+
+
+def test_a_btrfs_disk_brings_its_tools_with_it() -> None:
+    """The kernel mounts btrfs. Nothing else about it works without the tools.
+
+    So an install that formats or adopts a btrfs disk boots fine and looks
+    fine, and the gap only shows up on the day someone wants to scrub or
+    repair the disk the installer made for them. `mkfs.btrfs` runs from the
+    ISO, which has btrfs-progs; the installed system is what does not.
+    """
+    formatted = replace(
+        LAYOUTS[0],
+        secondary=(
+            SecondaryDisk(label="games", mount="/games", fs="btrfs", device="/dev/sdb"),
+        ),
+    )
+    adopted = replace(
+        LAYOUTS[0],
+        secondary=(
+            SecondaryDisk(
+                label="games",
+                mount="/games",
+                fs="keep",
+                partition="/dev/sdb1",
+                existing_fs="btrfs",
+            ),
+        ),
+    )
+    for config in (formatted, adopted):
+        pacstrap = next(s for s in plan_base(config) if s.command == "pacstrap")
+        assert "btrfs-progs" in pacstrap.argv
+
+    # And not otherwise: an ext4-only install has no use for them.
+    plain = next(s for s in plan_base(LAYOUTS[0]) if s.command == "pacstrap")
+    assert "btrfs-progs" not in plain.argv
 
 
 def test_the_interpreter_ships_with_the_base_system() -> None:

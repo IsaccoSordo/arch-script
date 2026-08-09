@@ -168,7 +168,7 @@ pip install '.[dev]'
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
-232 of them.
+233 of them.
 Finding out whether an installer works by running it costs a machine and half an hour, so most of the checking happens without one.
 
 Nothing runs a command it has not written down first.
@@ -186,17 +186,23 @@ assert [s.argv for s in steps] == [
 Most of the suite is that shape.
 The rest checks the things that would ruin someone's day: passwords never reaching a command line, the ESP being FAT32, `nofail` landing on the right fstab lines and nowhere near `/`, a bad swap size failing before the disk is touched rather than after.
 
+Then there is the one that costs a machine.
+`pytest -m qemu` performs four installs in a virtual machine, BIOS and UEFI, and boots each result; a unit dropped onto the target reports the running system back over the serial line, so what gets checked is the machine that booted rather than the commands that built it.
+It found two things this way: `chpasswd` refusing the empty password an unattended install gives it, and a btrfs disk arriving on a system with no tools to repair it.
+
 [tests/README.md](tests/README.md) lists the lot, with what each one is protecting against.
 
 ## What is wrong with it
 
 Worth knowing before you point this at a disk you care about.
 
-The end-to-end test covers a BIOS install and nothing else.
-`pytest -m qemu` boots the ISO, installs into a virtual disk and boots that disk to a login prompt, in about two and a half minutes on a machine with KVM.
-It installs with `efi = false`, so on the UEFI path the ESP, `grub-install --target=x86_64-efi` and the `/boot` line in fstab are still only checked as a plan, which is a weaker claim than the disk booting afterwards.
-The desktop is not in it at all.
-HyDE deploys after the first login, from `~/setup.sh`, and no test has ever run that stage.
+The desktop half is not tested at all.
+`pytest -m qemu` runs four installs end to end and asks each booted system what it turned out to be, but it stops at the reboot.
+HyDE deploys after the first login, from `~/setup.sh`, and nothing has ever run that stage unattended.
+It is also the half most likely to break, because it is the half that follows someone else's repository.
+
+None of it has run on real hardware.
+Firmware in a virtual machine is OVMF being reasonable, which is not what a laptop from 2019 does with an ESP.
 
 There is no rollback.
 If it dies in the middle you are reinstalling, not recovering.

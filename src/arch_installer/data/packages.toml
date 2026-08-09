@@ -70,6 +70,14 @@ fallback = ["mesa"]
 grub_efi = ["grub", "efibootmgr"]
 grub_bios = ["grub"]
 
+# ── Filesystems ─────────────────────────────────────────────────────────────
+# Only when an install has a btrfs disk in it. The kernel mounts btrfs without
+# any of this, so the machine boots either way and the gap shows up later, on
+# the day someone wants to scrub or repair the disk the installer made for
+# them. mkfs.btrfs runs from the ISO, which has the tools; the installed system
+# is what does not.
+btrfs = ["btrfs-progs"]
+
 # ── Post-install, after the first reboot ────────────────────────────────────
 
 # The host stays minimal: language runtimes belong in containers, so what is

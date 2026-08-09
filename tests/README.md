@@ -47,7 +47,7 @@ That is why most of what follows can assert what a wipe would actually do, on a 
 | `test_layering.py` | `input()` only in prompts, `subprocess` only in run |
 | `test_stdlib_only.py` | No third-party import reaches the installer |
 | `test_cli.py` | The interpreter preflight, exit codes, and both stages |
-| `test_qemu.py` | A real install in a VM. Excluded from the default run |
+| `test_qemu.py` | Four real installs in a VM, each booted afterwards. Excluded from the default run |
 
 ## Safety invariants
 
@@ -100,13 +100,21 @@ It still moves the checkout onto the wanted ref, because before that a second ru
 
 ## What is still not covered
 
-`test_qemu.py` passes, and it covers one install: BIOS, no swap, no secondary disk, no GPU driver.
-The first thing it caught was `chpasswd` refusing an empty password, which failed the run two steps from the end, on a disk already wiped, installed onto and given a bootloader.
+`test_qemu.py` runs four installs and boots each one.
+Between them they cover both firmware paths with and without swap, which is every partition layout the installer can produce, along with both secondary-disk modes and both filesystems offered for one.
+What each install is then checked against is not its own closing message: a one-shot unit goes onto the target and reports the running system back over the serial line on first boot, so the claim is about the machine that booted.
+
+| Install | Covers |
+| :--- | :--- |
+| `bios` | The plainest one. No swap, no extra disk |
+| `uefi-swap-formatted-disk` | The ESP, `grub-install --target=x86_64-efi`, swap, a disk formatted ext4 |
+| `bios-swap-adopted-disk` | `fs = "keep"`, against a disk holding a file that has to survive |
+| `uefi-btrfs-two-secondaries` | btrfs, two secondary disks at once, UEFI with root on partition 2 |
+
+The first thing any of it caught was `chpasswd` refusing an empty password, which failed the run two steps from the end, on a disk already wiped, installed onto and given a bootloader.
 Every other test checks what the installer would do, which cannot catch a wrong order of two independent steps or a missing `sync`.
 
-The UEFI path is not run.
-That leaves the ESP, `grub-install --target=x86_64-efi` and the `/boot` line in fstab checked as a plan and never as a disk, and it is the path most machines take.
-Booting one needs OVMF and a config with `efi = true`.
-
-Neither is the post-install layer.
+The post-install layer is still not covered.
 It runs on the installed system, as the user, and pulls HyDE and the AUR down with it.
+
+Nor is any of this run against real hardware, which is where firmware stops behaving like OVMF.

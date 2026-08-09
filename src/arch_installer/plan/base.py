@@ -15,6 +15,21 @@ PACSTRAP_SET: list[str] = SETS["pacstrap"]
 MIRROR_COUNTRIES = "Switzerland,Germany,France"
 
 
+def pacstrap_set(config: Config) -> list[str]:
+    """The base system, plus whatever this install's disks need to be usable.
+
+    btrfs is the only one so far. A disk formatted or adopted as btrfs mounts
+    on a system with no btrfs-progs, because the kernel does that part, so
+    nothing goes wrong until the day someone wants to scrub or repair it and
+    finds no tool to do it with.
+    """
+    filesystems = {entry.fs for entry in config.secondary} | {
+        entry.existing_fs for entry in config.secondary
+    }
+    extra = SETS["btrfs"] if "btrfs" in filesystems else []
+    return [*PACSTRAP_SET, *extra]
+
+
 def plan_base(config: Config) -> list[Step]:
     """Prepare pacman on the live system, then install the base system."""
     return [
@@ -53,7 +68,7 @@ def plan_base(config: Config) -> list[Step]:
             why="Clear the package cache so nothing stale is installed",
         ),
         Step(
-            argv=["pacstrap", "-K", "/mnt", *PACSTRAP_SET],
+            argv=["pacstrap", "-K", "/mnt", *pacstrap_set(config)],
             why=f"Install the base system onto {config.disk}",
             destructive=True,
         ),
