@@ -69,22 +69,56 @@ def test_an_unreadable_config_is_a_usage_error(
     assert "cannot read" in capsys.readouterr().err
 
 
-def test_a_dry_run_says_nothing_has_been_ported(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Phase 0 ships no behaviour, and the CLI is not allowed to imply it did.
-
-    Exit 3 rather than 0: a wrapper script that treated this as success would
-    report an install that never happened.
-    """
-    assert main(["--dry-run"]) == 3
-    assert "install-arch.sh" in capsys.readouterr().err
+def config_file(tmp_path: Path, body: str = "") -> str:
+    path = tmp_path / "install.toml"
+    path.write_text(f'disk = "/dev/nvme9n9"\nefi = true\n{body}', encoding="utf-8")
+    return str(path)
 
 
-def test_a_config_is_loaded_and_shown(
+def test_a_dry_run_prints_the_plan_and_runs_nothing(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    path = tmp_path / "install.toml"
-    path.write_text('disk = "/dev/nvme0n1"\nefi = true\nswap = "0"\n', encoding="utf-8")
-    assert main(["--dry-run", "--config", str(path)]) == 3
-    assert "swap='0'" in capsys.readouterr().out
+    """The commands, and the reason for each, and not a single process."""
+    assert main(["--dry-run", "--config", config_file(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "wipefs -af /dev/nvme9n9" in out
+    assert "# Erase every existing filesystem signature on /dev/nvme9n9" in out
+    assert "[DESTRUCTIVE]" in out
+
+
+def test_a_dry_run_reflects_the_config_it_was_given(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """No swap in, no swap partition out."""
+    assert main(["--dry-run", "--config", config_file(tmp_path, 'swap = "0"\n')]) == 0
+    out = capsys.readouterr().out
+    assert "mkswap" not in out
+    assert "mkfs.ext4 -F -L arch /dev/nvme9n9p2" in out
+
+
+def test_a_bad_swap_size_stops_before_the_plan_exists(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The failure the whole design is arranged around, from the outside."""
+    assert (
+        main(["--dry-run", "--config", config_file(tmp_path, 'swap = "4.5G"\n')]) == 1
+    )
+    err = capsys.readouterr().err
+    assert "4.5G" in err
+    assert "wipefs" not in capsys.readouterr().out
+
+
+def test_a_real_run_refuses_while_the_port_is_half_done(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Phase 1 can plan an install it cannot finish.
+
+    Executing the part that exists would wipe a disk and stop before the
+    system had a bootloader or a user, which is worse than not starting. Exit
+    3 rather than 0: a wrapper treating this as success would report an
+    install that never happened.
+    """
+    assert main(["--config", config_file(tmp_path)]) == 3
+    err = capsys.readouterr().err
+    assert "install-arch.sh" in err
+    assert "steps planned" in err

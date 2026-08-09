@@ -11,7 +11,7 @@ filesystem path as high-risk, and never make one without a corresponding test.
 | Path | What |
 | :--- | :--- |
 | [install-arch.sh](install-arch.sh) | The installer, and still the one that runs. Three executable layers — see [tests/README.md](tests/README.md) |
-| [src/arch_installer/](src/arch_installer/) | The port. Scaffolding only; no behaviour yet |
+| [src/arch_installer/](src/arch_installer/) | The port. Plans layer 1; refuses to execute until Phase 3 |
 | [purge_fastfetch.sh](purge_fastfetch.sh) | Unrelated utility |
 | [tests/](tests/) | Suites, shims, extraction and parity harnesses |
 | [HANDOFF.md](HANDOFF.md) | The port's phase plan and current status |
@@ -58,14 +58,17 @@ packaging quirk with no comment will be "cleaned up" by the next reader.
 
 ## Python migration
 
-Phase 0 has landed: the package skeleton, `Config`/`Step`/`run`, and the parity
-harness. No install step has moved, and `install-arch.sh` is still what a user
-runs. See [HANDOFF.md](HANDOFF.md) for the phases and their acceptance criteria.
+Phases 0 and 1 have landed: the package, the parity harness, and a Python plan
+for `install-arch.sh` up to `install_base`. `install-arch.sh` is still what a
+user runs — the Python plans and prints, and refuses to execute until the whole
+chain exists. See [HANDOFF.md](HANDOFF.md) for the phases and their acceptance
+criteria.
 
 **The port is verified by trace, not by review.** `pytest tests/test_parity.py`
-runs a function of the bash under shims and keeps the commands it issued;
-Phase 1's plan has to reproduce that list. Before porting a function, trace it
-and read what comes out. Two rules that apply from the first commit:
+runs a function of the bash under shims, keeps the commands it issued, and diffs
+the Python plan for the same `Config` against them. Before porting a function,
+trace it and read what comes out; after porting it, the diff is the acceptance
+test. Three rules, in force from the first commit:
 
 - The installer imports the **standard library only**. It runs on a stock ISO
   with no pip and no network. Dev tools are not exempt from this — they are
@@ -73,6 +76,10 @@ and read what comes out. Two rules that apply from the first commit:
 - `plan()` is pure: `Config` in, `list[Step]` out, no side effects. This is what
   makes the destructive path testable without a disk. Do not weaken it for
   convenience.
+- **No step may depend on the result of an earlier one.** Where the bash read
+  the machine mid-install — the filesystem on a partition, what is mounted from
+  a disk — that read belongs in `run.py` and its answer in `Config`. Reaching
+  for a mid-plan lookup means information is missing from `Config`.
 
 Style rules live in [docs/python-style.md](docs/python-style.md), and it is
 deliberately short — formatting, typing, imports and subprocess discipline are

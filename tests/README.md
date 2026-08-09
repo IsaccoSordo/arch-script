@@ -46,7 +46,7 @@ at the line you actually edit.
 | `30-packages` | every package name is still installable | docker, network |
 | `40-invariants` | structural safety properties (below) | — |
 | `50-dryrun-setup` | runs `~/setup.sh` for real against stubbed commands | docker |
-| `pytest` | the Python port: parity traces, layering, `Config`, `Step` | python 3.11 |
+| `pytest` | the Python port: parity traces, safety invariants, prompts, layering | python 3.11 |
 
 ### 15-units
 
@@ -167,11 +167,22 @@ parted -s /dev/nvme9n9 mklabel gpt mkpart ESP fat32 1MiB 513MiB set 1 esp on \
 ...
 ```
 
-Two things keep this honest. The four-case matrix (EFI/BIOS × swap/no-swap)
+Three things keep this honest. The four-case matrix (EFI/BIOS × swap/no-swap)
 must produce four *different* traces, so a harness that silently records
-nothing fails. And the trace is compared against a list written out in the
-test, so changing the destructive path means typing the new commands in front
-of a reviewer.
+nothing fails. The trace is compared against a list written out in the test, so
+changing the destructive path means typing the new commands in front of a
+reviewer. And the same four configurations are put through the Python plan and
+diffed against the bash — that diff is the port's acceptance criterion.
+
+One asymmetry is deliberate: `lsblk`, `findmnt` and `lspci` are dropped before
+comparing. The bash asks the machine mid-install and branches on the answer;
+the Python asks while building its `Config` and plans from data. Everything
+that *changes* something still has to match exactly.
+
+`tests/test_invariants.py` carries the layer-1 half of
+[40-invariants](#40-invariants) across, asserted against the plan instead of
+grepped out of the source — a grep proves a line exists, the plan shows what
+would actually run.
 
 It runs with no disk, no root and no container, which is only safe because it
 cannot reach a real device: the harness refuses a `DISK` that is a block

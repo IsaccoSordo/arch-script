@@ -12,14 +12,61 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-# Mirrors install-arch.sh:74-95. Changing a default here changes what an
-# unattended install does, so they are kept in one place rather than spread
-# through the prompts.
+# install-arch.sh:74-95. Named rather than written inline so the prompts can
+# offer the same values they default to -- in the bash those two were the same
+# variable, and keeping them one thing here is what stops them drifting.
+DEFAULT_HOSTNAME = "archbox"
+DEFAULT_USERNAME = "user"
+DEFAULT_TIMEZONE = "Europe/Zurich"
+DEFAULT_LOCALE = "en_US.UTF-8"
+DEFAULT_KEYMAP = "us"
+DEFAULT_SWAP = "8G"
+DEFAULT_ROOT_LABEL = "arch"
+
 FILESYSTEMS = ("ext4", "btrfs", "keep")
+
+# Paths a secondary disk may not be mounted at. The installer chowns each
+# secondary mount point to the user it creates; pointing one at /usr or /etc
+# would hand the system to a normal account. /mnt is absent on purpose -- it is
+# the documented default (/mnt/<label>) and belongs to nobody during install.
+SYSTEM_PATHS = (
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib64",
+    "/opt",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/srv",
+    "/sys",
+    "/tmp",  # noqa: S108 - listed to forbid it, not to write there
+    "/usr",
+    "/var",
+)
 
 
 class ConfigError(ValueError):
     """A configuration file that cannot be turned into a `Config`."""
+
+
+@dataclass(frozen=True)
+class Disk:
+    """One whole disk, as the machine reports it and the picker shows it.
+
+    Data about the machine rather than a decision about it, which is why it
+    lives here: `run.py` fills these in, `prompts.py` displays them, and
+    neither has to import the other to do it.
+    """
+
+    name: str
+    size: str
+    model: str
+    transport: str
 
 
 @dataclass(frozen=True)
@@ -35,6 +82,15 @@ class SecondaryDisk:
     # Existing partition to mount as-is. Set instead of `device` when fs is
     # "keep", which is the mode that does not touch the data already there.
     partition: str = ""
+    # What is already on the partition, in "keep" mode. Read from the machine
+    # while this Config is built, because it decides which relabel command
+    # runs and planning is not allowed to look. An unrecognised or empty value
+    # means the partition keeps the label it has.
+    existing_fs: str = ""
+    # Devices the live environment has mounted from this disk. They come off
+    # before it is relabelled or wiped -- also read at Config time, for the
+    # same reason.
+    mounted: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.fs not in FILESYSTEMS:
@@ -57,6 +113,20 @@ class SecondaryDisk:
                 f"secondary disk {self.label!r}: mount = {self.mount!r} must be an "
                 'absolute path, e.g. "/data"'
             )
+        # The mount point is later chowned to the created user. A system path
+        # here would hand /etc or /usr to a normal account, so the check is a
+        # safety property rather than tidiness.
+        if (
+            ".." in self.mount
+            or self.mount.endswith("/")
+            or self.mount == "/"
+            or self.mount.startswith(SYSTEM_PATHS)
+        ):
+            raise ConfigError(
+                f"secondary disk {self.label!r}: mount = {self.mount!r} is a system "
+                'path, or contains ".."; the installer chowns it to the user it '
+                'creates, so use something like "/data" or "/mnt/games"'
+            )
 
 
 @dataclass(frozen=True)
@@ -70,16 +140,16 @@ class Config:
 
     disk: str
     efi: bool
-    hostname: str = "archbox"
-    username: str = "user"
-    timezone: str = "Europe/Zurich"
-    locale: str = "en_US.UTF-8"
-    keymap: str = "us"
-    # Human-readable, as the prompt takes it: "8G", "8", or "0" for no swap
-    # partition at all. Parsed by the planner, which is where a bad value has
-    # to fail -- before anything is wiped.
-    swap: str = "8G"
-    root_label: str = "arch"
+    hostname: str = DEFAULT_HOSTNAME
+    username: str = DEFAULT_USERNAME
+    timezone: str = DEFAULT_TIMEZONE
+    locale: str = DEFAULT_LOCALE
+    keymap: str = DEFAULT_KEYMAP
+    # Human-readable, as the top of install-arch.sh takes it: "8G", "8", or
+    # "0" for no swap partition at all. Parsed by the planner, which is where a
+    # bad value has to fail -- before anything is wiped.
+    swap: str = DEFAULT_SWAP
+    root_label: str = DEFAULT_ROOT_LABEL
     secondary: tuple[SecondaryDisk, ...] = ()
 
     def __post_init__(self) -> None:
@@ -139,6 +209,10 @@ def loads(text: str, *, where: str = "<string>") -> Config:
         if not isinstance(entry, dict):
             raise ConfigError(f"{where}: [[secondary]] #{index} is not a table")
         _reject_unknown(entry, SecondaryDisk, f"{where}: [[secondary]] #{index}")
+        # TOML has no tuple, and `mounted` has to stay immutable like the rest
+        # of the Config.
+        if "mounted" in entry:
+            entry = {**entry, "mounted": tuple(entry["mounted"])}
         try:
             secondary.append(SecondaryDisk(**entry))
         except TypeError as exc:

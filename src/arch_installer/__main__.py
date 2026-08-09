@@ -1,8 +1,13 @@
 """Command-line entry point.
 
-Phase 0 of the port to Python: the CLI, the interpreter preflight and the
-Config/Step/run plumbing exist, and no install behaviour has moved out of
-install-arch.sh yet. See HANDOFF.md for what lands in which phase.
+The shape of a run is the shape of the port: consent, then every question, then
+a plan, then -- and only then -- anything that touches a disk.
+
+    consent → answers → Config → plan() → review → execute()
+
+Phase 1 has moved `install-arch.sh` up to `install_base` across. Everything
+from `configure_system` onward is still bash, so this refuses to execute for
+real; `--dry-run` prints exactly what it would issue. See HANDOFF.md.
 """
 
 # This module runs before the interpreter has been checked, so it stays
@@ -14,6 +19,13 @@ from __future__ import annotations
 
 import argparse
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    # Never imported at runtime, so the version gate below still runs first.
+    # With `from __future__ import annotations` these names only ever have to
+    # exist for mypy.
+    from .config import Config, SecondaryDisk
 
 MIN_PYTHON = (3, 11)
 # python is not in archiso's releng package list; it arrives as a dependency of
@@ -21,6 +33,13 @@ MIN_PYTHON = (3, 11)
 # exactly like the ones 30-packages tracks, and it can change without anything
 # in this repo changing, so it is checked rather than assumed.
 PYTHON_FIX = "install it with: pacman -Sy python"
+
+NOT_PORTED = (
+    "arch-installer cannot complete an install yet: everything from "
+    "configure_system onward still lives in install-arch.sh.\n"
+    "Run ./install-arch.sh for a real install, or --dry-run to see the plan "
+    "for the part that has been ported. See HANDOFF.md."
+)
 
 
 def preflight() -> str | None:
@@ -65,6 +84,67 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def collect() -> Config:
+    """Ask every question, and return the `Config` the answers describe.
+
+    Every prompt happens here, before a plan exists and long before one runs.
+    That ordering is the invariant the bash protected by hand: a typo or a
+    Ctrl-C must not be able to leave a wiped disk and no system.
+
+    Passwords are the exception, and only until Phase 2: nothing ported so far
+    consumes one, and asking for a secret in order to discard it is worse than
+    asking later. `prompts.collect_passwords` is written and waiting.
+    """
+    from . import prompts, run
+    from .config import Config
+
+    prompts.require_consent()
+
+    disks = run.list_disks()
+    live = run.live_device()
+    disk, root_label = prompts.select_disk(disks, live)
+
+    partitions = {d.name: run.partitions_of(d.name) for d in disks}
+    info = {part: run.describe(part) for parts in partitions.values() for part in parts}
+    secondary = prompts.select_secondary_disks(disks, disk, live, partitions, info)
+
+    identity = prompts.collect_identity(run.keymaps(), run.timezones())
+
+    # Both wipe confirmations, up front. The bash asks the second one halfway
+    # through, by which time the primary disk is already gone -- so "no" there
+    # leaves someone with neither their data nor a system.
+    prompts.confirm_wipe(disk)
+    for entry in secondary:
+        if entry.fs != "keep":
+            prompts.confirm_secondary_wipe(entry.device)
+
+    # The last machine readings, taken once the targets are known: what is on a
+    # partition being kept, and what the live system has mounted from a disk
+    # about to be wiped. After this line, nothing looks at the machine again.
+    return Config(
+        disk=disk,
+        efi=run.is_efi(),
+        root_label=root_label,
+        secondary=tuple(_observe(entry) for entry in secondary),
+        **identity,
+    )
+
+
+def _observe(entry: SecondaryDisk) -> SecondaryDisk:
+    """Fill in what only the machine knows about one secondary disk."""
+    from dataclasses import replace
+
+    from . import run
+
+    if entry.fs == "keep":
+        return replace(
+            entry,
+            existing_fs=run.filesystem_on(entry.partition),
+            mounted=(entry.partition,) if run.is_mounted(entry.partition) else (),
+        )
+    return replace(entry, mounted=run.mounted_from(entry.device))
+
+
 def main(argv: list[str] | None = None) -> int:
     problem = preflight()
     if problem is not None:
@@ -77,10 +157,10 @@ def main(argv: list[str] | None = None) -> int:
     # use syntax that the preflight above exists to guarantee.
     from pathlib import Path
 
-    from . import __version__
-    from .config import Config, ConfigError, load
-    from .run import execute
-    from .steps import Step
+    from .config import ConfigError, load
+    from .plan import PlanError, plan
+    from .prompts import Aborted
+    from .run import format_plan
 
     if args.unattended and not args.config:
         print(
@@ -89,24 +169,34 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    config: Config | None = None
-    if args.config:
-        try:
-            config = load(Path(args.config))
-        except ConfigError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
-        print(f"# config: {config}")
+    # Three ways to not get a plan, and they mean different things to whoever
+    # or whatever is reading the exit code: 2 is "you asked wrongly", 1 is
+    # "the answer was no, or the answers do not describe an install".
+    try:
+        config = load(Path(args.config)) if args.config else collect()
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except Aborted as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
-    # The plan is empty until Phase 1 moves the outer installer across.
-    # Executing it anyway keeps --dry-run honest about what Python does today,
-    # which is nothing.
-    plan: list[Step] = []
-    execute(plan, dry_run=args.dry_run)
+    try:
+        steps = plan(config)
+    except PlanError as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
+    if args.dry_run:
+        print("\n".join(format_plan(steps)))
+        return 0
+
+    # Executing a partial install would leave a wiped disk with no bootloader
+    # and no user, which is worse than not starting. The refusal goes away in
+    # Phase 3, when there is a whole install to run.
+    print(NOT_PORTED, file=sys.stderr)
     print(
-        f"arch-installer {__version__}: no install step has been ported yet.\n"
-        "Run ./install-arch.sh for a real install; see HANDOFF.md for the plan.",
+        f"({len(steps)} steps planned; re-run with --dry-run to see them)",
         file=sys.stderr,
     )
     return 3

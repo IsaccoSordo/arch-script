@@ -1,0 +1,30 @@
+# Every package name the installer hands to pacstrap, pacman or yay.
+#
+# Data, not code, for one reason: tests/suites/30-packages resolves each of
+# these against a real Arch container, and it can only do that if the names sit
+# in one place it can read. Arch is rolling -- a name can be renamed upstream
+# and survive only as a `provides`, which is exactly what `nvidia-dkms` did --
+# so this list going stale is a question of when.
+#
+# Only the pacstrap set lives here so far. The chroot and post-install sets
+# arrive with Phases 2 and 3; until then they are still literals in
+# install-arch.sh.
+
+[sets]
+# What lands on the disk before the first boot.
+#
+# linux-headers is not optional: nvidia-dkms builds a kernel module at install
+# time, and without the headers already present that build fails inside the
+# chroot, on a machine that then has no GPU driver at all.
+pacstrap = [
+  "base",
+  "base-devel",
+  "linux",
+  "linux-firmware",
+  "linux-headers",
+  "networkmanager",
+  "git",
+  "curl",
+  "wget",
+  "zsh",
+]

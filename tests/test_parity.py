@@ -1,13 +1,13 @@
-"""The parity harness, proving itself before anything depends on it.
+"""The port's acceptance criterion: same `Config`, same commands.
 
-Phase 0 has no Python plan to compare against, so these compare bash with
-bash: the same function traced twice must give the same trace, and four
-different configurations must give four different ones. That is not a
-tautology -- it fails if the shims are not on PATH, if the log is empty, if the
-lifter pulls the wrong function, or if the trace records something the
-configuration should have changed and did not.
+Each test traces a function of `install-arch.sh` under shims, builds the
+Python plan from the same configuration, and diffs the two lists. A green diff
+means the Python issues what the bash issued -- including the order, which is
+half of what a partition table is.
 
-Phase 1 keeps every test below and adds one: the same list, from `plan()`.
+The bash-against-bash tests are kept from Phase 0. They are what proves the
+harness can still fail: an empty trace compares equal to an empty trace, and a
+harness that quietly stopped intercepting would otherwise look like success.
 """
 
 from __future__ import annotations
@@ -16,13 +16,23 @@ from pathlib import Path
 
 import pytest
 
+from arch_installer.config import Config, SecondaryDisk
+from arch_installer.plan import (
+    plan_base,
+    plan_partitions,
+    plan_secondary_disks,
+    plan_secondary_ownership,
+)
 from parity import (
     CONFIRM_WIPE,
     FAKE_NVME,
     FAKE_SATA,
     HAVE_BASH,
     TraceFailed,
+    bash_env,
     bash_trace,
+    commands_only,
+    plan_trace,
 )
 
 pytestmark = pytest.mark.skipif(not HAVE_BASH, reason="bash not available")
@@ -30,11 +40,11 @@ pytestmark = pytest.mark.skipif(not HAVE_BASH, reason="bash not available")
 # The four cases Phase 1 has to match. Firmware decides the partition table
 # (gpt/esp versus msdos/boot) and swap decides whether root is partition 2 or
 # 3, so between them they cover every layout the installer can produce.
-MATRIX: dict[str, dict[str, str]] = {
-    "efi-swap": {"EFI_MODE": "true", "SWAP_SIZE": "8G", "DISK": FAKE_NVME},
-    "efi-noswap": {"EFI_MODE": "true", "SWAP_SIZE": "0", "DISK": FAKE_NVME},
-    "bios-swap": {"EFI_MODE": "false", "SWAP_SIZE": "8G", "DISK": FAKE_SATA},
-    "bios-noswap": {"EFI_MODE": "false", "SWAP_SIZE": "0", "DISK": FAKE_SATA},
+MATRIX: dict[str, Config] = {
+    "efi-swap": Config(disk=FAKE_NVME, efi=True, swap="8G"),
+    "efi-noswap": Config(disk=FAKE_NVME, efi=True, swap="0"),
+    "bios-swap": Config(disk=FAKE_SATA, efi=False, swap="8G"),
+    "bios-noswap": Config(disk=FAKE_SATA, efi=False, swap="0"),
 }
 
 # What the bash issues for the default install: EFI, 8G of swap, an NVMe disk.
@@ -57,19 +67,193 @@ EFI_SWAP_TRACE = [
 ]
 
 
-def trace_partitioning(work: Path, case: str) -> list[str]:
-    return bash_trace(["partition_disk"], work, config=MATRIX[case], stdin=CONFIRM_WIPE)
+def trace_partitioning(work: Path, config: Config) -> list[str]:
+    return bash_trace(
+        ["partition_disk"], work, config=bash_env(config), stdin=CONFIRM_WIPE
+    )
+
+
+# ── The port: Python against bash ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("case", sorted(MATRIX))
+def test_the_plan_issues_what_the_bash_issues(tmp_path: Path, case: str) -> None:
+    """The acceptance criterion, across the whole layout matrix."""
+    config = MATRIX[case]
+    assert plan_trace(plan_partitions(config)) == trace_partitioning(tmp_path, config)
+
+
+def test_the_base_install_matches(tmp_path: Path) -> None:
+    """Keyring, mirrors, cache, pacstrap -- and the package set with them.
+
+    The set lives in data/packages.toml now and as a literal in the bash until
+    Phase 4, so this is what keeps the two copies from drifting apart.
+    """
+    config = MATRIX["efi-swap"]
+    trace = bash_trace(["install_base"], tmp_path, config=bash_env(config))
+    assert plan_trace(plan_base(config)) == trace
+
+
+def test_a_formatted_secondary_disk_matches(tmp_path: Path) -> None:
+    config = Config(
+        disk=FAKE_NVME,
+        efi=True,
+        secondary=(
+            SecondaryDisk(label="data", mount="/data", fs="ext4", device="/dev/sdy"),
+        ),
+    )
+    trace = bash_trace(
+        ["setup_secondary_disks"],
+        tmp_path,
+        config=bash_env(config),
+        stdin=CONFIRM_WIPE,
+    )
+    assert plan_trace(plan_secondary_disks(config)) == commands_only(trace)
+
+
+def test_a_btrfs_secondary_disk_matches(tmp_path: Path) -> None:
+    """The other formatting branch: btrfs takes -f where ext4 takes -F."""
+    config = Config(
+        disk=FAKE_NVME,
+        efi=True,
+        secondary=(
+            SecondaryDisk(
+                label="scratch", mount="/scratch", fs="btrfs", device="/dev/sdy"
+            ),
+        ),
+    )
+    trace = bash_trace(
+        ["setup_secondary_disks"],
+        tmp_path,
+        config=bash_env(config),
+        stdin=CONFIRM_WIPE,
+    )
+    assert plan_trace(plan_secondary_disks(config)) == commands_only(trace)
+
+
+def test_a_mounted_disk_is_unmounted_before_it_is_wiped(tmp_path: Path) -> None:
+    """Wiping under a live mount leaves the kernel holding a stale table."""
+    config = Config(
+        disk=FAKE_NVME,
+        efi=True,
+        secondary=(
+            SecondaryDisk(
+                label="data",
+                mount="/data",
+                fs="ext4",
+                device="/dev/sdy",
+                mounted=("/dev/sdy1",),
+            ),
+        ),
+    )
+    trace = bash_trace(
+        ["setup_secondary_disks"],
+        tmp_path,
+        config=bash_env(config),
+        stdin=CONFIRM_WIPE,
+    )
+    plan = plan_trace(plan_secondary_disks(config))
+    assert plan == commands_only(trace)
+    assert plan.index("umount /dev/sdy1") < plan.index("wipefs -af /dev/sdy")
+
+
+@pytest.mark.parametrize(
+    ("existing_fs", "expected"),
+    [
+        ("ext4", "e2label /dev/sdx1 archive"),
+        ("btrfs", "btrfs filesystem label /dev/sdx1 archive"),
+        ("vfat", "fatlabel /dev/sdx1 ARCHIVE"),
+        ("ntfs", "ntfslabel /dev/sdx1 archive"),
+        ("xfs", "xfs_admin -L archive /dev/sdx1"),
+    ],
+)
+def test_an_adopted_partition_is_relabelled_the_same_way(
+    tmp_path: Path, existing_fs: str, expected: str
+) -> None:
+    """One relabel command per filesystem, and none of them agree on a flag.
+
+    Picking the wrong one is not destructive, but it is silent: the disk comes
+    up in the installed system under whatever name it already had.
+    """
+    config = Config(
+        disk=FAKE_NVME,
+        efi=True,
+        secondary=(
+            SecondaryDisk(
+                label="archive",
+                mount="/archive",
+                fs="keep",
+                partition="/dev/sdx1",
+                existing_fs=existing_fs,
+                mounted=("/dev/sdx1",),
+            ),
+        ),
+    )
+    trace = bash_trace(["setup_secondary_disks"], tmp_path, config=bash_env(config))
+    plan = plan_trace(plan_secondary_disks(config))
+    assert plan == commands_only(trace)
+    assert expected in plan
+
+
+def test_an_unknown_filesystem_is_left_alone(tmp_path: Path) -> None:
+    """A filesystem neither side can label is mounted as it is, not guessed at."""
+    config = Config(
+        disk=FAKE_NVME,
+        efi=True,
+        secondary=(
+            SecondaryDisk(
+                label="archive",
+                mount="/archive",
+                fs="keep",
+                partition="/dev/sdx1",
+                existing_fs="zfs",
+            ),
+        ),
+    )
+    trace = bash_trace(["setup_secondary_disks"], tmp_path, config=bash_env(config))
+    plan = plan_trace(plan_secondary_disks(config))
+    assert plan == commands_only(trace)
+    assert not any("label" in line for line in plan)
+
+
+def test_ownership_of_secondary_disks_matches(tmp_path: Path) -> None:
+    """A formatted disk is chowned recursively; an adopted one is not.
+
+    The adopted disk carries someone's existing files, and their UIDs with
+    them. `chown -R` there would rewrite ownership across data the installer
+    did not create.
+    """
+    config = Config(
+        disk=FAKE_NVME,
+        efi=True,
+        username="isacco",
+        secondary=(
+            SecondaryDisk(label="data", mount="/data", fs="ext4", device="/dev/sdy"),
+            SecondaryDisk(
+                label="archive",
+                mount="/archive",
+                fs="keep",
+                partition="/dev/sdx1",
+                existing_fs="ext4",
+            ),
+        ),
+    )
+    trace = bash_trace(["chown_secondary_disks"], tmp_path, config=bash_env(config))
+    assert plan_trace(plan_secondary_ownership(config)) == commands_only(trace)
+
+
+# ── The harness: bash against bash ──────────────────────────────────────────
 
 
 def test_the_default_layout_is_traced_command_for_command(tmp_path: Path) -> None:
-    assert trace_partitioning(tmp_path, "efi-swap") == EFI_SWAP_TRACE
+    assert trace_partitioning(tmp_path, MATRIX["efi-swap"]) == EFI_SWAP_TRACE
 
 
 @pytest.mark.parametrize("case", sorted(MATRIX))
 def test_bash_matches_bash(tmp_path: Path, case: str) -> None:
     """The no-op diff. Two traces of one configuration are one trace."""
-    golden = trace_partitioning(tmp_path / "golden", case)
-    candidate = trace_partitioning(tmp_path / "candidate", case)
+    golden = trace_partitioning(tmp_path / "golden", MATRIX[case])
+    candidate = trace_partitioning(tmp_path / "candidate", MATRIX[case])
     assert golden == candidate
     # An empty trace compares equal to an empty trace, so the harness has to
     # prove it intercepted something before its silence means anything.
@@ -79,14 +263,15 @@ def test_bash_matches_bash(tmp_path: Path, case: str) -> None:
 def test_every_configuration_produces_a_different_trace(tmp_path: Path) -> None:
     """The diff has to be able to fail, or a green one says nothing."""
     traces = {
-        case: "\n".join(trace_partitioning(tmp_path / case, case)) for case in MATRIX
+        case: "\n".join(trace_partitioning(tmp_path / case, MATRIX[case]))
+        for case in MATRIX
     }
     assert len(set(traces.values())) == len(MATRIX)
 
 
 def test_swap_size_reaches_the_partition_table(tmp_path: Path) -> None:
     """8G of swap puts root at 513 + 8192 MiB, and nowhere else."""
-    trace = trace_partitioning(tmp_path, "efi-swap")
+    trace = trace_partitioning(tmp_path, MATRIX["efi-swap"])
     parted = next(line for line in trace if line.startswith("parted "))
     assert "linux-swap 513MiB 8705MiB" in parted
     assert "ext4 8705MiB 100%" in parted
@@ -94,7 +279,7 @@ def test_swap_size_reaches_the_partition_table(tmp_path: Path) -> None:
 
 def test_no_swap_means_no_swap_partition(tmp_path: Path) -> None:
     """SWAP_SIZE=0 drops the partition rather than creating a zero-length one."""
-    trace = trace_partitioning(tmp_path, "efi-noswap")
+    trace = trace_partitioning(tmp_path, MATRIX["efi-noswap"])
     assert not any(line.startswith(("mkswap", "swapon")) for line in trace)
     # Root moves up to partition 2, and the ESP is still partition 1.
     assert "mkfs.ext4 -F -L arch /dev/nvme9n9p2" in trace
@@ -103,7 +288,7 @@ def test_no_swap_means_no_swap_partition(tmp_path: Path) -> None:
 
 def test_bios_puts_ext4_on_the_boot_partition(tmp_path: Path) -> None:
     """The mkfs if/else, from the other side: msdos boot is ext4, not FAT32."""
-    trace = trace_partitioning(tmp_path, "bios-swap")
+    trace = trace_partitioning(tmp_path, MATRIX["bios-swap"])
     assert "mkfs.ext4 -F -L boot /dev/sdz1" in trace
     assert not any(line.startswith("mkfs.fat") for line in trace)
     assert "mount /dev/sdz1 /mnt/boot" in trace
@@ -125,7 +310,10 @@ def test_a_failing_trace_is_not_silently_empty(tmp_path: Path) -> None:
     """Answering the wipe prompt with anything but `yes` aborts, loudly."""
     with pytest.raises(TraceFailed):
         bash_trace(
-            ["partition_disk"], tmp_path, config=MATRIX["efi-swap"], stdin="no\n"
+            ["partition_disk"],
+            tmp_path,
+            config=bash_env(MATRIX["efi-swap"]),
+            stdin="no\n",
         )
 
 
@@ -144,6 +332,6 @@ def test_a_real_block_device_is_refused(tmp_path: Path) -> None:
         bash_trace(
             ["partition_disk"],
             tmp_path,
-            config={**MATRIX["efi-swap"], "DISK": str(real)},
+            config={**bash_env(MATRIX["efi-swap"]), "DISK": str(real)},
             stdin=CONFIRM_WIPE,
         )

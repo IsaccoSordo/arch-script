@@ -12,7 +12,9 @@ from __future__ import annotations
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
+from .config import Disk
 from .steps import Step
 
 
@@ -77,3 +79,111 @@ def capture(argv: Sequence[str]) -> str:
         check=False,
     )
     return completed.stdout.strip()
+
+
+# ── Reading the machine ─────────────────────────────────────────────────────
+#
+# Everything below answers a question about the hardware. It lives here rather
+# than in prompts.py or plan/ because this module is the only one allowed to
+# spawn a process, and the answers are needed exactly once: while a `Config` is
+# being built. Once it exists, nothing looks at the machine again -- that is
+# what makes a plan replayable, testable and printable.
+
+
+def is_efi() -> bool:
+    """Whether the live system booted through UEFI rather than a BIOS."""
+    return Path("/sys/firmware/efi").is_dir()
+
+
+def live_device() -> str:
+    """The disk the live ISO booted from, so the picker can exclude it.
+
+    Empty when it cannot be worked out, which is the case on any system not
+    booted from an Arch ISO -- and the reason the picker has a fallback that
+    shows everything with a warning attached.
+    """
+    source = capture(["findmnt", "-n", "-o", "SOURCE", "/run/archiso/bootmnt"])
+    if not source:
+        return ""
+    parent = capture(["lsblk", "-no", "PKNAME", source])
+    return f"/dev/{parent}" if parent else ""
+
+
+def list_disks() -> list[Disk]:
+    """Every whole disk on the machine, loop devices aside."""
+    disks = []
+    output = capture(["lsblk", "-dpno", "NAME,SIZE,MODEL,TRAN,TYPE"])
+    for line in output.splitlines():
+        fields = line.split()
+        # NAME SIZE [MODEL...] TRAN TYPE. The model is whatever is left in the
+        # middle, which is how it survives having spaces in it.
+        if len(fields) < 4 or fields[-1] != "disk":
+            continue
+        if fields[0].startswith("loop"):
+            continue
+        disks.append(
+            Disk(
+                name=fields[0],
+                size=fields[1],
+                model=" ".join(fields[2:-2]) or "Unknown",
+                transport=fields[-2] or "unknown",
+            )
+        )
+    return disks
+
+
+def partitions_of(disk: str) -> list[str]:
+    """The partitions already on a disk."""
+    output = capture(["lsblk", "-lpno", "NAME,TYPE", disk])
+    return [
+        line.split()[0]
+        for line in output.splitlines()
+        if len(line.split()) >= 2 and line.split()[1] == "part"
+    ]
+
+
+def describe(partition: str) -> str:
+    """Size, filesystem and label of a partition, for the picker."""
+    return capture(["lsblk", "-no", "SIZE,FSTYPE,LABEL", partition]).splitlines()[0]
+
+
+def filesystem_on(partition: str) -> str:
+    """The filesystem already on a partition, or "" if there is none.
+
+    Decides which relabel command a kept partition gets, so it is read here and
+    carried in the `Config` rather than looked up mid-install.
+    """
+    output = capture(["lsblk", "-no", "FSTYPE", partition]).splitlines()
+    return output[0].strip() if output else ""
+
+
+def mounted_from(disk: str) -> tuple[str, ...]:
+    """Devices the live environment has mounted from this disk.
+
+    They have to come off before the disk is relabelled or wiped, and knowing
+    which ones is a question only the machine can answer.
+    """
+    output = capture(["lsblk", "-lnpo", "NAME,MOUNTPOINT", disk])
+    return tuple(
+        line.split()[0] for line in output.splitlines() if len(line.split()) >= 2
+    )
+
+
+def is_mounted(partition: str) -> bool:
+    """Whether a partition is mounted anywhere right now."""
+    return bool(capture(["findmnt", "-n", partition]))
+
+
+def keymaps() -> list[str]:
+    """Every console keymap this system knows about."""
+    return capture(["localectl", "list-keymaps"]).splitlines()
+
+
+def timezones() -> list[str]:
+    """Every timezone this system knows about."""
+    root = Path("/usr/share/zoneinfo")
+    if not root.is_dir():
+        return []
+    return sorted(
+        str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
+    )

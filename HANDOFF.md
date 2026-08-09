@@ -1,25 +1,31 @@
 # Handoff: migrating `install-arch.sh` to Python
 
-Status: **Phase 0 landed.** Scaffolding, the interpreter preflight and the
-golden-trace parity harness exist. No install behaviour has moved: the bash is
-still the installer. Next up is Phase 1.
+Status: **Phase 1 landed.** `install-arch.sh` up to `install_base` has a Python
+plan behind it, proven command-for-command against the bash. The bash is still
+what runs an install: `configure_system` onward has not moved, so the Python
+refuses to execute and only prints. Next up is Phase 2.
 
 ## Start here
 
-Read in this order, then begin Phase 1:
+Read in this order, then begin Phase 2:
 
 1. [tests/README.md](tests/README.md) — why the script is three layers, and
    which safety properties exist. Non-negotiable context.
 2. The Architecture section below — one design decision drives everything.
 3. [docs/python-style.md](docs/python-style.md) — the nine rules ruff and mypy
    cannot enforce.
-4. `pytest tests/test_parity.py -v` — the harness Phase 1 is measured against.
-   `EFI_SWAP_TRACE` in that file is literally what `plan_partitions()` has to
-   produce.
+4. `pytest tests/test_parity.py -v` — how a phase is measured. Every test there
+   traces a function of the bash and diffs the Python plan against it.
 
-Phase 0 shipped no behaviour. If you find yourself porting `partition_disk`
-alongside anything else, stop: one phase, one PR, and the phase's parity test
-green before the bash it replaces is deleted.
+One phase, one PR, and the phase's parity test green before the phase is done.
+
+**The bash is not deleted phase by phase.** That was the original intent, and
+it does not survive contact with the file: layers 2 and 3 live inside heredocs
+in `configure_system` and `write_postinstall`, so deleting the outer layer
+would cut a heredoc in half and leave nothing runnable. `install-arch.sh` stays
+whole and authoritative until Phase 4 deletes it, which is what Phase 4 already
+said. The parity harness is what keeps the two implementations honest in the
+meantime.
 
 Update the status line above as phases land.
 
@@ -62,14 +68,14 @@ Config  ──plan()──▶  list[Step]  ──execute()──▶  the machine
 clock. It turns configuration into an ordered list of commands with reasons
 attached.
 
-Four things fall out of that for free. After Phase 0 the plumbing for all four
-exists; what is missing is a plan to put through it:
+Four things fall out of that for free, and after Phase 1 all four are real for
+the layer that has been ported:
 
 | Falls out | Today |
 | :--- | :--- |
-| `--dry-run` that prints the exact argv it would run | flag and renderer land; the plan is empty until Phase 1 |
-| Unattended mode (`Config` from TOML instead of prompts) | `Config`, the TOML loader and `--config` land; prompts not ported |
-| Tests asserting the destructive path with no mock and no disk | absent until there is a plan to assert |
+| `--dry-run` that prints the exact argv it would run | landed, and the only mode that works |
+| Unattended mode (`Config` from TOML instead of prompts) | landed for layer 1; a config file plans a whole disk layout |
+| Tests asserting the destructive path with no mock and no disk | `tests/test_invariants.py`, no fixture and no patch in it |
 | Parity checking against the bash it replaces | landed — see below |
 
 ```python
@@ -90,24 +96,31 @@ No `unittest.mock`. No fixture. A pure function compared against a list.
 
 ```
 src/arch_installer/
-  __main__.py        CLI: --dry-run, --unattended, --config
-  config.py          frozen dataclasses; TOML loader (tomllib, stdlib)
-  prompts.py         the only module allowed to call input()
+  __main__.py        CLI: --dry-run, --unattended, --config          ✅
+  config.py          frozen dataclasses; TOML loader (tomllib)       ✅
+  prompts.py         the only module allowed to call input()         ✅
   plan/
-    disk.py          partitioning, filesystems, secondary disks
-    base.py          pacstrap, mirrors, keyring
-    chroot.py        replaces the CHROOT_SCRIPT heredoc
-    post.py          replaces the SETUP_EOF heredoc
-  steps.py           Step dataclass
-  run.py             the only module allowed to call subprocess
+    disk.py          partitioning, filesystems, secondary disks      ✅
+    base.py          pacstrap, mirrors, keyring                      ✅
+    chroot.py        replaces the CHROOT_SCRIPT heredoc              Phase 2
+    post.py          replaces the SETUP_EOF heredoc                  Phase 3
+  steps.py           Step dataclass                                  ✅
+  run.py             subprocess, and every read of the machine       ✅
   data/
-    packages.toml    every package name, as data
+    packages.toml    every package name, as data       pacstrap set only
 tests/
-  test_plan_*.py     pure-function argv assertions
-  test_parity.py     golden-trace diff against the bash (transitional)
+  test_parity.py     the plan, diffed against a trace of the bash
+  test_invariants.py the safety properties, asserted against the plan
+  test_prompts.py    what happens when a question is answered badly
   test_stdlib_only.py
   test_layering.py
 ```
+
+`run.py` carries more than the layout above promised. Everything that reads the
+machine -- which disks exist, what filesystem is on a partition, what is
+mounted -- lives there, because it is the module allowed to spawn a process and
+because those answers are needed exactly once, while a `Config` is built.
+`prompts.py` is handed the results and never asks for itself.
 
 ## De-risking: golden argv traces
 
@@ -146,15 +159,22 @@ Built in Phase 0:
 `--dry-run` output is shaped so step 3 is a plain diff: reasons are `#`
 comments, and dropping them leaves exactly the shim's `$cmd $*` format.
 
+One thing the diff does not compare, and must not: the read-only commands.
+`lsblk`, `findmnt` and `lspci` appear in a bash trace because the bash asks the
+machine mid-install and branches on the answer. The Python asks while building
+its `Config` and plans from data, so `parity.commands_only()` drops them before
+comparing. That relocation is the port, not a discrepancy in it — everything
+that *changes* something still has to match exactly.
+
 Layer 1's commands are shimmed. Layers 2 and 3 write to `/mnt` before they run
 anything, so tracing them needs the container `50-dryrun-setup` already uses;
 the shims are there, the driver is not.
 
 ## Phases
 
-Each phase lands in one PR. Bash stays authoritative until that PR's parity
-test is green; the same PR deletes the bash it replaces. Two live
-implementations of one layer never outlive a single review.
+Each phase lands in one PR, and is not done until its parity test is green.
+`install-arch.sh` stays authoritative throughout and is deleted whole in
+Phase 4 — see the note under "Start here" for why it cannot go piece by piece.
 
 ### Phase 0 — scaffolding ✅
 
@@ -179,29 +199,61 @@ Two things worth knowing before Phase 1:
   `test_layering.py`. `input()` outside `prompts.py` and `subprocess` outside
   `run.py` both fail the suite as well as the linter.
 
-### Phase 1 — outer installer (`install-arch.sh:1-902`)
+### Phase 1 — outer installer (`install-arch.sh:1-849`) ✅
 
-Consent gate, disk selection, secondary disks, partitioning, base install,
-identity and password collection. All destructive logic lives here, so this is
-where the test payoff is largest and where the port is most dangerous.
+Consent gate, disk selection, secondary disks, partitioning, base install and
+identity. All destructive logic lives here, so this is where the test payoff is
+largest and where the port is most dangerous.
 
-Port the [40-invariants](tests/README.md#40-invariants) suite to pytest
-**first**, before any behaviour. Those properties are the reason the script is
-safe to run; they must be asserted continuously across the transition, not
-re-derived at the end.
+- ✅ [tests/test_invariants.py](tests/test_invariants.py) — the layer-1 half of
+  `40-invariants`, asserted against the plan rather than grepped out of the
+  source. Several got stronger in translation: "SWAP_SIZE is parsed before
+  `wipefs`" was a line-order check and is now structural, because planning
+  raises and no list exists to run.
+- ✅ `plan/disk.py`, `plan/base.py`, `data/packages.toml`
+- ✅ `prompts.py` — every question, wording carried over verbatim
+- ✅ `run.py` — the machine reads that used to happen mid-install
 
-Acceptance: parity trace matches for the EFI/BIOS × swap/no-swap matrix
-(4 cases minimum); invariants suite green in pytest; `--dry-run` output
-reviewed by hand against the bash.
+Acceptance: parity trace matches for the EFI/BIOS × swap/no-swap matrix;
+invariants suite green in pytest; `--dry-run` output reviewed by hand against
+the bash. **Met**, and the matrix grew: secondary disks are traced too, in both
+modes, across all five relabel commands.
 
-### Phase 2 — chroot layer (`install-arch.sh:903-1048`, 145 lines)
+Three decisions worth knowing about:
 
-Runs inside `arch-chroot`, so the target system needs an interpreter. Add
-`python` to the [pacstrap set](install-arch.sh#L625) in the same PR —
-`base` and `base-devel` do not pull it.
+- **The range stops at 849, not 902.** `configure_system` starts at 850 and
+  writes the layer-2 heredoc, so it belongs with Phase 2 rather than being cut
+  in half. It also rewrites `/etc/fstab` line by line, which is not an argv and
+  needs a `Step` that is not a command — decide that in Phase 2.
+- **Passwords are not collected yet.** `prompts.collect_passwords` is written
+  and tested, and nothing calls it: the first step that consumes a password is
+  in `configure_system`. Asking for a secret in order to discard it is worse
+  than asking one phase later.
+- **Both wipe confirmations are asked up front.** The bash asks the secondary
+  one from inside `setup_secondary_disks`, which runs *after* the primary disk
+  is gone, so answering "no" there leaves someone with neither their data nor a
+  system. Same wording, earlier.
+
+### Phase 2 — chroot layer (`install-arch.sh:850-1048`)
+
+`configure_system` and the heredoc it writes. Runs inside `arch-chroot`, so the
+target system needs an interpreter: add `python` to `data/packages.toml`'s
+pacstrap set in the same PR — `base` and `base-devel` do not pull it.
+
+Three things Phase 1 left on the doorstep:
+
+- `plan_secondary_ownership` exists, is parity-checked, and is not in `plan()`
+  yet. It chowns inside the installed system, so it cannot run until there is
+  one. Wire it in `main()`'s position, after `configure_system`.
+- The fstab `nofail` rewrite is a file edit, not a command. Either give `Step`
+  a file-write variant or shell it out; whichever, the parity trace has to keep
+  seeing it.
+- Passwords: through `Step.stdin`, never argv.
+  `tests/test_invariants.py::test_a_plan_never_carries_a_secret_in_argv` is
+  already there waiting to fail.
 
 Acceptance: parity trace matches; `python` present in the pacstrap invariant
-test.
+test; `--dry-run` covers an install through to the chroot.
 
 ### Phase 3 — post-install layer (`install-arch.sh:1053-1560`, 507 lines)
 

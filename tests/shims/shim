@@ -105,8 +105,29 @@ HYDE_STUB
     # ever missed and the real parted or wipefs is reached, it has nothing to
     # destroy. Keep it that way -- /dev/nvme0n1 is a real disk on the machine
     # someone runs these tests from.
+    # Order matters: the narrower queries are matched before the disk table,
+    # because every one of them also names a column the table lists.
     if [[ "$*" == *PKNAME* ]]; then
       echo "${SHIM_LIVE_PKNAME:-}"
+      exit 0
+    fi
+    # `-lnpo NAME,MOUNTPOINT <disk>`: what is mounted from this disk, which is
+    # what the secondary-disk setup unmounts before wiping. Empty by default.
+    if [[ "$*" == *MOUNTPOINT* ]]; then
+      printf '%s\n' "${SHIM_MOUNTED:-}"
+      exit 0
+    fi
+    # `-no FSTYPE <part>`: the filesystem already on a partition the installer
+    # was told to keep. It decides which relabel command runs, so a suite that
+    # cares sets it.
+    if [[ "$*" == *FSTYPE* ]]; then
+      printf '%s\n' "${SHIM_FSTYPE:-ext4}"
+      exit 0
+    fi
+    # `-lpno NAME,TYPE <disk>`: the partitions on a disk, listed at prompt time
+    # so a user can pick one to keep.
+    if [[ "$*" == *TYPE* && "$*" != *MODEL* ]]; then
+      printf '%s\n' "${SHIM_PARTS:-/dev/sdz1 part}"
       exit 0
     fi
     printf '%s\n' "${SHIM_DISKS:-/dev/nvme9n9 931.5G Fake NVMe SSD nvme disk
@@ -117,7 +138,14 @@ HYDE_STUB
   findmnt)
     # Silent by default: no live ISO mounted means select_disk excludes
     # nothing and shows every disk, which is the fallback path.
-    echo "${SHIM_LIVE_SRC:-}"
+    #
+    # Exit 1 on empty output, because that is the question callers are really
+    # asking -- `if findmnt -n "$part"` means "is this mounted". A shim that
+    # always succeeded would put an unmount in every trace.
+    if [[ -z "${SHIM_LIVE_SRC:-}" ]]; then
+      exit 1
+    fi
+    echo "$SHIM_LIVE_SRC"
     exit 0
     ;;
 

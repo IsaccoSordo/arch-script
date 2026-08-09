@@ -40,6 +40,9 @@ SHIMMED=(
   lsblk findmnt lspci blkid
   wipefs parted partprobe
   mkfs.fat mkfs.ext4 mkfs.btrfs mkswap swapon
+  # Relabelling a partition the installer was told to keep: one command per
+  # filesystem, because none of them agree on a flag.
+  e2label fatlabel ntfslabel xfs_admin btrfs
   mount umount mkdir
   pacman pacman-key pacstrap reflector arch-chroot genfstab
   ping sleep chmod chown shred
@@ -111,6 +114,22 @@ die()     { echo "[x] $*" >&2; exit 1; }
 : "${EFI_MODE:=true}"
 SECONDARY_DISKS=() SECONDARY_PARTS=() SECONDARY_LABELS=()
 SECONDARY_MOUNTS=() SECONDARY_FORMATS=()
+
+# Bash cannot export an array, so secondary disks arrive as one string:
+#   SECONDARY_SPEC='dev|part|label|mount|fs;dev|part|label|mount|fs'
+# and are unpacked into the five parallel arrays the installer indexes.
+if [[ -n "${SECONDARY_SPEC:-}" ]]; then
+  IFS=';' read -ra _entries <<< "$SECONDARY_SPEC"
+  for _entry in "${_entries[@]}"; do
+    [[ -z "$_entry" ]] && continue
+    IFS='|' read -r _dev _part _label _mount _fs <<< "$_entry"
+    SECONDARY_DISKS+=("$_dev")
+    SECONDARY_PARTS+=("$_part")
+    SECONDARY_LABELS+=("$_label")
+    SECONDARY_MOUNTS+=("$_mount")
+    SECONDARY_FORMATS+=("$_fs")
+  done
+fi
 
 # part_suffix and swap_mib are called by the functions under trace, so they are
 # lifted whether or not the caller asked for them.

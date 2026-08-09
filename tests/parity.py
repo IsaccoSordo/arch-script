@@ -15,8 +15,11 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
+
+from arch_installer.config import Config
+from arch_installer.steps import Step
 
 REPO = Path(__file__).resolve().parents[1]
 INSTALLER = REPO / "install-arch.sh"
@@ -100,3 +103,61 @@ def normalise(log: str, work: Path) -> list[str]:
         if line:
             lines.append(line)
     return lines
+
+
+# Commands that only ask the machine a question. The bash runs them mid-install
+# and branches on the answer; the Python reads them while building its `Config`
+# and plans from data. That relocation is the point of the port, so a trace is
+# compared with them removed -- what has to match is the commands that change
+# something.
+QUERIES = ("lsblk", "findmnt", "lspci", "blkid")
+
+
+def commands_only(trace: list[str]) -> list[str]:
+    """A trace with the read-only queries dropped."""
+    return [line for line in trace if line.split(" ")[0] not in QUERIES]
+
+
+def plan_trace(steps: Iterable[Step]) -> list[str]:
+    """A plan in the same shape as a trace, ready to diff against one."""
+    return [step.trace() for step in steps]
+
+
+def bash_env(config: Config) -> dict[str, str]:
+    """The environment that makes the bash see the same install as `config`.
+
+    Both sides then answer the same question, which is the only way the diff
+    means anything. Two parts to it: the globals the installer would have
+    filled in from its prompts, and the machine state the shims stand in for --
+    what is already on a partition, and what is mounted from it.
+    """
+    env = {
+        "DISK": config.disk,
+        "EFI_MODE": "true" if config.efi else "false",
+        "SWAP_SIZE": config.swap,
+        "ROOT_LABEL": config.root_label,
+        "USERNAME": config.username,
+        "HOSTNAME": config.hostname,
+    }
+    if not config.secondary:
+        return env
+
+    env["SECONDARY_SPEC"] = ";".join(
+        "|".join([s.device, s.partition, s.label, s.mount, s.fs])
+        for s in config.secondary
+    )
+    # One shim, one answer: a Config mixing two kept partitions with different
+    # filesystems cannot be traced. Nothing needs to yet, and a wrong answer
+    # here would show up as a diff rather than as a silent pass.
+    kept = [s for s in config.secondary if s.fs == "keep"]
+    if kept:
+        env["SHIM_FSTYPE"] = kept[0].existing_fs
+        # `findmnt -n <part>` is a yes/no question in the bash. The shim
+        # answers no by exiting non-zero, which it does when this is empty.
+        env["SHIM_LIVE_SRC"] = kept[0].mounted[0] if kept[0].mounted else ""
+    formatted = [s for s in config.secondary if s.fs != "keep"]
+    if formatted:
+        env["SHIM_MOUNTED"] = "\n".join(
+            f"{device} /somewhere" for device in formatted[0].mounted
+        )
+    return env
