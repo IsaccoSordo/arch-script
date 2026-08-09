@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
-# One stub standing in for every command the post-install script shells out to.
-# It is installed under each command's name on PATH, dispatches on $0, logs the
+# One stub standing in for every command the installer shells out to. It is
+# installed under each command's name on PATH, dispatches on $0, logs the
 # invocation to $SHIM_LOG and succeeds. The point is to let the real control
-# flow -- the guards, the seds, the heredoc writes -- run end to end without
-# installing anything.
+# flow -- the guards, the seds, the heredoc writes, the partition arithmetic --
+# run end to end without installing anything or touching a disk.
+#
+# Two suites use it, and they need different things from it:
+#
+#   50-dryrun-setup  runs layer 3 for its side effects, so the stubs here
+#                    fabricate just enough state (a HyDE checkout, a yay
+#                    binary) for the guards downstream to be testing something.
+#   test_parity      runs layer 1 for the log, not the side effects. $SHIM_LOG
+#                    is the golden trace the Python plan is diffed against, so
+#                    a stub that quietly swallowed an argument would make the
+#                    port look correct while it was not.
+#
+# Anything not named below succeeds silently, which is the right default for a
+# destructive command: it is logged, and it does nothing.
 set -euo pipefail
 
 cmd="$(basename "$0")"
@@ -81,6 +94,52 @@ HYDE_STUB
         chmod +x "$dest/Scripts/install.sh"
       fi
     fi
+    exit 0
+    ;;
+
+  lsblk)
+    # select_disk builds its menu from `lsblk -dpno NAME,SIZE,MODEL,TRAN,TYPE`
+    # and maps the live boot device to its parent with `lsblk -no PKNAME`.
+    #
+    # The default disks are deliberately paths that cannot exist: if a shim is
+    # ever missed and the real parted or wipefs is reached, it has nothing to
+    # destroy. Keep it that way -- /dev/nvme0n1 is a real disk on the machine
+    # someone runs these tests from.
+    if [[ "$*" == *PKNAME* ]]; then
+      echo "${SHIM_LIVE_PKNAME:-}"
+      exit 0
+    fi
+    printf '%s\n' "${SHIM_DISKS:-/dev/nvme9n9 931.5G Fake NVMe SSD nvme disk
+/dev/sdz 1.8T Fake SATA HDD sata disk}"
+    exit 0
+    ;;
+
+  findmnt)
+    # Silent by default: no live ISO mounted means select_disk excludes
+    # nothing and shows every disk, which is the fallback path.
+    echo "${SHIM_LIVE_SRC:-}"
+    exit 0
+    ;;
+
+  genfstab)
+    # configure_system appends this to /mnt/etc/fstab and then rewrites the
+    # lines whose mount point is a secondary disk, so the output has to have
+    # six real columns or that rewrite is testing nothing.
+    printf '%s\n' "${SHIM_FSTAB:-UUID=00000000-0000-4000-8000-000000000000 / ext4 rw,relatime 0 1}"
+    exit 0
+    ;;
+
+  lspci)
+    # GPU detection greps this for vga/3d/display. SHIM_GPU is a space-
+    # separated list of nvidia, amd, intel; empty means no recognised GPU,
+    # which is the mesa-fallback path.
+    for want in ${SHIM_GPU:-}; do
+      case "$want:$*" in
+        nvidia:*10de*) echo "01:00.0 VGA compatible controller: NVIDIA Corporation" ;;
+        amd:*1002*)    echo "03:00.0 VGA compatible controller: Advanced Micro Devices" ;;
+        intel:*8086*)  echo "00:02.0 VGA compatible controller: Intel Corporation" ;;
+      esac
+    done
     exit 0
     ;;
 

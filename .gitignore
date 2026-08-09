@@ -1,0 +1,19 @@
+# Python build and tool output. The installer is copied onto an ISO and run,
+# never installed, so none of this belongs in the repo -- but `pip install .`
+# and pytest leave it behind anyway, and ruff lints whatever it can walk.
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Vendored copy of the caveman skill plugin, dropped here by its installer.
+# Byte-identical to the copy under ~/.claude/plugins, which is the one that
+# actually loads, and nothing in this repo reads it.
+.agents/
+skills-lock.json

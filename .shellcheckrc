@@ -1,0 +1,19 @@
+# shellcheck configuration for the installer and its embedded layers.
+# Each disable is a checked judgement, not a blanket silence -- if you add one,
+# say why it is a false positive here.
+
+# SC1091: sourced paths only exist at install time (/root/.pw_tmp inside the
+# chroot, HyDE's files on the target machine). Nothing to follow at lint time.
+disable=SC1091
+
+# SC2034: the colour constants are defined identically in all three layers so
+# the layers stay copy-pasteable. Some layers use only a subset.
+disable=SC2034
+
+# SC2088: the only tilde-in-quotes occurrences are inside warn() message
+# strings shown to the user, not paths that get expanded.
+disable=SC2088
+
+# SC2207: `_selected=( $(seq 1 N) )` splits numeric output on default IFS.
+# No filenames, no globs, nothing to quote against.
+disable=SC2207

@@ -1,0 +1,94 @@
+[project]
+name = "arch-installer"
+version = "0.1.0"
+description = "Opinionated Arch Linux installer, run from the live ISO"
+requires-python = ">=3.11"
+# The installer must run on a stock Arch ISO with no network fetch of its own.
+# Zero runtime dependencies is a hard constraint, not a preference; see
+# docs/python-style.md and tests/test_stdlib_only.py.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.15", "mypy>=1.14"]
+
+[project.scripts]
+arch-installer = "arch_installer.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+# ---------------------------------------------------------------------------
+# Ruff. This section is the style guide. Anything expressible here does not
+# belong in prose -- docs/python-style.md covers only what these rules cannot.
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+# `ruff format` reformats python fences inside Markdown, and the examples in
+# HANDOFF.md are hand-wrapped to read as prose rather than as code.
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",   # pycodestyle
+  "F",        # pyflakes
+  "I",        # isort
+  "UP",       # pyupgrade: modern syntax, `X | None` over Optional
+  "B",        # bugbear: mutable defaults, shadowed loop vars
+  "S",        # bandit: shell=True, subprocess-without-shell-equals-true
+  "SIM",      # simplify
+  "RET",      # return: early return, no else-after-return
+  "PTH",      # pathlib over os.path
+  "ANN",      # every signature annotated
+  "TID",      # tidy imports, incl. the banned-api block below
+  "ARG",      # unused arguments
+  "RUF",
+]
+ignore = [
+  "ANN401",  # `Any` is banned by mypy strict already; no need to double-report
+  "S404",    # importing subprocess is fine -- calling it outside run.py is not
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# One choke point for every external command. Rationale in docs/python-style.md.
+"subprocess.run".msg = "Use arch_installer.run.execute(); it logs, honours --dry-run, and is assertable in tests."
+"subprocess.call".msg = "Use arch_installer.run.execute()."
+"subprocess.check_call".msg = "Use arch_installer.run.execute()."
+"subprocess.check_output".msg = "Use arch_installer.run.capture()."
+"subprocess.Popen".msg = "Use arch_installer.run.execute()."
+"os.system".msg = "Use arch_installer.run.execute()."
+
+[tool.ruff.lint.per-file-ignores]
+# run.py is the choke point, so it is the one file allowed through it.
+"src/arch_installer/run.py" = ["TID251", "S603", "S607"]
+# Tests assert with `assert`, and the parity harness shells out to bash on
+# purpose -- running the installer under shims is the thing it measures.
+"tests/**" = ["S101", "ANN", "TID251", "S603", "S607"]
+
+[tool.ruff.lint.isort]
+# The installer is never installed: pytest reaches it through pythonpath, so
+# isort has to be told what is ours rather than inferring it from site-packages.
+known-first-party = ["arch_installer", "parity"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+files = ["src/arch_installer", "tests"]
+# The installer is never pip-installed: it is copied onto a live ISO and run.
+# Both tools are pointed at the tree directly so nothing has to be built first.
+mypy_path = "src:tests"
+
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = "-q --strict-markers"
+markers = [
+  "qemu: boots a real Arch ISO; slow, excluded from the default run",
+]

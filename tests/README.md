@@ -5,11 +5,16 @@ tests/run.sh                 # everything
 tests/run.sh 10 40           # only the suites whose name contains 10 or 40
 SKIP_NETWORK=1 tests/run.sh  # offline subset
 KEEP_BUILD=1 tests/run.sh    # keep the extracted layers for inspection
+
+pytest                       # the Python side, including the parity harness
 ```
 
 Requires `docker` for the package and dry-run suites, and `shellcheck` (a
 local binary if you have one, otherwise the container image). Suites that
 cannot run announce themselves as skipped rather than passing quietly.
+
+`pytest` needs neither: it runs against the bash under shims, with no disk, no
+root and no container. See [Parity](#parity-bash-against-python) below.
 
 ## Why extraction comes first
 
@@ -41,6 +46,7 @@ at the line you actually edit.
 | `30-packages` | every package name is still installable | docker, network |
 | `40-invariants` | structural safety properties (below) | — |
 | `50-dryrun-setup` | runs `~/setup.sh` for real against stubbed commands | docker |
+| `pytest` | the Python port: parity traces, layering, `Config`, `Step` | python 3.11 |
 
 ### 15-units
 
@@ -139,9 +145,49 @@ keeps the suites working on hosts where docker's `veth` setup is broken.
 
 This is the suite that protects edits to the HyDE and Hyprland sections.
 
+## Parity: bash against Python
+
+The installer is being ported to Python ([HANDOFF.md](../HANDOFF.md)). The port
+is verified by trace, not by reading: `tests/lib/trace.sh` lifts a function out
+of `install-arch.sh`, puts `tests/shims/shim` in front of every command it
+reaches, and keeps the log. That log is the list of commands the bash would
+have issued, in order, with arguments intact — and it is what the Python plan
+for the same `Config` has to reproduce.
+
+```
+$ pytest tests/test_parity.py
+```
+
+`partition_disk` under EFI with 8G of swap traces as:
+
+```
+wipefs -af /dev/nvme9n9
+parted -s /dev/nvme9n9 mklabel gpt mkpart ESP fat32 1MiB 513MiB set 1 esp on \
+  mkpart primary linux-swap 513MiB 8705MiB mkpart primary ext4 8705MiB 100%
+...
+```
+
+Two things keep this honest. The four-case matrix (EFI/BIOS × swap/no-swap)
+must produce four *different* traces, so a harness that silently records
+nothing fails. And the trace is compared against a list written out in the
+test, so changing the destructive path means typing the new commands in front
+of a reviewer.
+
+It runs with no disk, no root and no container, which is only safe because it
+cannot reach a real device: the harness refuses a `DISK` that is a block
+device, refuses to run as root without `TRACE_ALLOW_ROOT=1`, and the fake
+`/dev/nvme9n9` and `/dev/sdz` parse like real disks while resolving to nothing.
+
+`tests/test_layering.py` and `tests/test_stdlib_only.py` assert the two rules
+the port cannot be allowed to lose: `input()` only in `prompts.py`,
+`subprocess` only in `run.py`, and no third-party import anywhere — the ISO has
+no pip.
+
 ## What is still not covered
 
 No suite partitions a disk, runs `pacstrap`, or boots the result. Everything
-in `main()` before `write_postinstall` is checked only by lint and by the
-invariants above. Closing that gap needs an unattended mode (the script has 33
-interactive `read` calls) plus a QEMU run against the Arch ISO.
+in `main()` before `write_postinstall` is checked only by lint, by the
+invariants above, and — for `partition_disk` and `install_base` — by the argv
+traces. A trace proves which commands were issued, not what they did to a disk.
+Closing that gap needs an unattended mode (the script has 33 interactive `read`
+calls) plus a QEMU run against the Arch ISO.

@@ -21,3 +21,34 @@ jobs:
 
       - name: Run test suites
         run: tests/run.sh
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 3.11 is the floor the installer targets, so it is what CI runs: a
+      # newer interpreter would hide a syntax or stdlib feature that is not
+      # there on the ISO.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # The installer itself has no dependencies -- these are the dev tools,
+      # and nothing under src/ may import them (tests/test_stdlib_only.py).
+      - name: Install dev tools
+        run: pip install '.[dev]'
+
+      - name: ruff check
+        run: ruff check .
+
+      - name: ruff format
+        run: ruff format --check .
+
+      - name: mypy
+        run: mypy
+
+      # Includes the parity harness, which runs the bash installer under
+      # shims. No disk, no root, no container.
+      - name: pytest
+        run: pytest
