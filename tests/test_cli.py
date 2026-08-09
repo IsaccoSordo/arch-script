@@ -108,17 +108,34 @@ def test_a_bad_swap_size_stops_before_the_plan_exists(
     assert "wipefs" not in capsys.readouterr().out
 
 
-def test_a_real_run_refuses_while_the_port_is_half_done(
+def test_a_dry_run_covers_the_whole_install(
     capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """Phase 1 can plan an install it cannot finish.
+    """From wiping the disk to leaving ~/setup.sh behind, in one plan.
 
-    Executing the part that exists would wipe a disk and stop before the
-    system had a bootloader or a user, which is worse than not starting. Exit
-    3 rather than 0: a wrapper treating this as success would report an
-    install that never happened.
+    Nothing in this suite ever calls `main` without `--dry-run`: the plan below
+    wipes a disk, and a test that executed it would do exactly that on whatever
+    machine ran the suite.
     """
-    assert main(["--config", config_file(tmp_path)]) == 3
-    err = capsys.readouterr().err
-    assert "install-arch.sh" in err
-    assert "steps planned" in err
+    assert main(["--dry-run", "--config", config_file(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    for expected in (
+        "wipefs -af /dev/nvme9n9",  # partitioning
+        "pacstrap -K /mnt",  # the base system
+        "genfstab -U /mnt >> /mnt/etc/fstab",  # fstab
+        "arch-chroot /mnt grub-install",  # a bootloader
+        "arch-chroot /mnt useradd",  # a user
+        "/setup.sh",  # and the desktop layer, delivered
+    ):
+        assert expected in out
+
+
+def test_the_post_stage_plans_the_desktop(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The other half, as it runs after the reboot."""
+    assert main(["post", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "HyDE" in out
+    assert "starship.toml" in out
+    assert "zprofile" in out

@@ -1,16 +1,28 @@
 # Handoff: migrating `install-arch.sh` to Python
 
-Status: **Phase 3 landed, bar delivery.** All three layers of
-`install-arch.sh` now have a Python plan behind them, proven command-for-command
-against the bash — including the 652 lines that lived in quoted heredocs and
-that no linter had ever seen. What is missing is the last mile: nothing yet
-copies the Python onto the installed system, so `write_postinstall` still writes
-the bash `~/setup.sh` and the Python still refuses to execute. That is the first
-job of Phase 4.
+Status: **The port is complete and unproven.** All three layers have a Python
+implementation, each diffed command-for-command against the bash — including
+the 652 lines that lived in quoted heredocs and that no linter had ever seen.
+It delivers itself onto the target, it executes, and `--dry-run` prints every
+command it would issue.
+
+What it has never done is install a machine. `tests/test_qemu.py` is wired for
+exactly that and has not been run. Until it passes, `install-arch.sh` stays —
+it is the implementation with real installs behind it, and it is the only thing
+the parity harness can measure against.
+
+**The remaining work is one gate and one deletion**, in that order:
+
+1. `pytest -m qemu`. A 1.2 GB download and the better part of an hour. It boots
+   the ISO, installs unattended, then boots the disk that came out.
+2. Once that is green — and ideally after one install on real hardware, which
+   the Risks section below has always asked for — delete `install-arch.sh`,
+   `tests/lib/extract.sh` and the shellcheck suite, and the parity harness with
+   them. See Phase 4 for what to check before doing it.
 
 ## Start here
 
-Read in this order, then finish delivery and begin Phase 4:
+Read in this order:
 
 1. [tests/README.md](tests/README.md) — why the script is three layers, and
    which safety properties exist. Non-negotiable context.
@@ -335,24 +347,33 @@ Two things worth knowing:
 
 ### Phase 4 — retire the bash
 
-- **Delivery first.** Replace `write_postinstall`: put the package on the target
-  and give it an entry point the user runs after the reboot. Until that exists
-  the Python cannot complete an install, and nothing below is safe to do.
-- Delete `install-arch.sh`, `tests/lib/extract.sh`, the shellcheck suite. The
-  parity harness goes with them — it exists to compare against a bash that will
-  not be there. What survives it is `tests/test_invariants.py`, which asserts
-  against the plan and needs no bash at all.
-- README and install instructions point at the Python entry point
-- Add the QEMU suite that the unattended mode made possible, marked
-  `@pytest.mark.qemu` and excluded from the default run
+- ✅ **Delivery.** [plan/deliver.py](src/arch_installer/plan/deliver.py) copies
+  the package into the new system and leaves `~/setup.sh` as a launcher, so the
+  layer that runs after the reboot still exists after it.
+- ✅ `arch-installer post` — the same plan, executed on the installed machine
+- ✅ README and install instructions cover both, and say which one has real
+  installs behind it
+- ✅ [tests/test_qemu.py](tests/test_qemu.py), marked `qemu` and excluded from
+  the default run by `-m "not qemu"` in pyproject — a marker alone only labels
+  a test, it does not deselect it
+- ✅ The invariant audit, as tests rather than a checklist: every property in
+  `40-invariants` now has a counterpart in `tests/test_invariants.py`, including
+  the ones whose bash form was a grep for a line
 
-Acceptance: the coverage gap quoted at the top of this document is closed.
+Two have no counterpart on purpose, because the Python does not do the thing
+they guard: the password temp file written under `umask 077` and `shred`ed
+after, which no longer exists, and the three-array editor length check, which a
+table cannot get wrong. Both live only as long as the bash does.
 
-Note what deleting the bash costs: today a package name is checked in two
-places, and `40-invariants` still asserts properties of a file — the shredded
-password temp file — that the Python no longer creates. Both are transitional.
-Before deleting, check each remaining `40-invariants` assertion against
-`tests/test_invariants.py` and move anything that has no Python counterpart.
+**Remaining: run `pytest -m qemu`, then delete.** The deletion takes with it
+`install-arch.sh`, `tests/lib/extract.sh`, `tests/lib/trace.sh`, the shellcheck
+suite and `tests/test_parity.py` — the harness exists to compare against a bash
+that will not be there. What survives is `tests/test_invariants.py`, which
+asserts against the plan and needs no bash at all, plus `test_post.py`,
+`test_prompts.py`, `test_config.py` and the layering guards.
+
+Acceptance: the coverage gap quoted at the top of this document is closed —
+which needs the QEMU suite green, not merely written.
 
 ## Risks
 

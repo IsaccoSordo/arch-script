@@ -3,13 +3,17 @@
 The shape of a run is the shape of the port: consent, then every question, then
 a plan, then -- and only then -- anything that touches a disk.
 
-    consent → answers → Config → plan() → review → execute()
+    consent → answers → Config → plan() → execute()
 
-Phases 1 and 2 have moved `install-arch.sh` across as far as
-`configure_system`, which is a system that boots. What is missing is
-`write_postinstall` and the desktop it deploys, so this still refuses to
-execute for real; `--dry-run` prints exactly what it would issue. See
-HANDOFF.md.
+Two stages, because the installer is used twice. `install` runs from the live
+ISO and produces a system that boots. `post` runs on that system, as the user,
+after the first login, and deploys the desktop -- it is what the installer
+leaves behind as `~/setup.sh`.
+
+    arch-installer                    install from the ISO
+    arch-installer --dry-run          print the plan, run nothing
+    arch-installer --config i.toml    take the answers from a file
+    arch-installer post               deploy the desktop, after the reboot
 """
 
 # This module runs before the interpreter has been checked, so it stays
@@ -28,6 +32,7 @@ if TYPE_CHECKING:
     # With `from __future__ import annotations` these names only ever have to
     # exist for mypy.
     from .config import Config, SecondaryDisk
+    from .plan.post import Observed
 
 MIN_PYTHON = (3, 11)
 # python is not in archiso's releng package list; it arrives as a dependency of
@@ -36,12 +41,10 @@ MIN_PYTHON = (3, 11)
 # in this repo changing, so it is checked rather than assumed.
 PYTHON_FIX = "install it with: pacman -Sy python"
 
-NOT_PORTED = (
-    "arch-installer cannot complete an install yet: the post-install layer "
-    "(~/setup.sh, the HyDE desktop) still lives in install-arch.sh.\n"
-    "Run ./install-arch.sh for a real install, or --dry-run to see the plan "
-    "for the part that has been ported. See HANDOFF.md."
-)
+# PAM files that unlock the login keyring, if they exist. sddm is HyDE's
+# display manager; login covers a console session.
+PAM_CANDIDATES = ("/etc/pam.d/sddm", "/etc/pam.d/login")
+PAM_MARKER = "pam_gnome_keyring.so"
 
 
 def preflight() -> str | None:
@@ -54,8 +57,8 @@ def preflight() -> str | None:
             f"(running {running}); {PYTHON_FIX}"
         )
 
-    # Layers 2 and 3 run as separate processes and will invoke `python3` by
-    # name, so the symlink has to exist, not just this interpreter.
+    # The post-install layer runs as a separate process started by a shell
+    # script, and that script invokes `python3` by name.
     import shutil
 
     if shutil.which("python3") is None:
@@ -67,6 +70,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arch-installer",
         description="Opinionated Arch Linux installer, run from the live ISO.",
+    )
+    parser.add_argument(
+        "stage",
+        nargs="?",
+        default="install",
+        choices=["install", "post"],
+        help="install from the ISO (default), or deploy the desktop after the "
+        "first reboot",
     )
     parser.add_argument(
         "--dry-run",
@@ -84,6 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="TOML file holding the answers the prompts would otherwise collect",
     )
     return parser
+
+
+# ── install: from the ISO ───────────────────────────────────────────────────
 
 
 def collect() -> tuple[Config, str, str]:
@@ -151,38 +165,20 @@ def _observe(entry: SecondaryDisk) -> SecondaryDisk:
     return replace(entry, mounted=run.mounted_from(entry.device))
 
 
-def main(argv: list[str] | None = None) -> int:
-    problem = preflight()
-    if problem is not None:
-        print(problem, file=sys.stderr)
-        return 2
-
-    args = build_parser().parse_args(argv)
-
-    # Imported here rather than at module scope: everything below this line may
-    # use syntax that the preflight above exists to guarantee.
+def install(args: argparse.Namespace) -> int:
+    """Partition, install, configure. Everything before the first reboot."""
     from pathlib import Path
 
     from .config import ConfigError, load
     from .plan import PlanError, plan
-    from .prompts import Aborted
-    from .run import format_plan
+    from .prompts import Aborted, header, info, success
+    from .run import execute, format_plan
 
-    if args.unattended and not args.config:
-        print(
-            "--unattended has no answers to work from; pass --config PATH",
-            file=sys.stderr,
-        )
-        return 2
-
-    # Three ways to not get a plan, and they mean different things to whoever
-    # or whatever is reading the exit code: 2 is "you asked wrongly", 1 is
-    # "the answer was no, or the answers do not describe an install".
     try:
         if args.config:
             # A config file carries no passwords, and never will. An unattended
-            # run plans the whole install and stops short of the two chpasswd
-            # steps having anything to say.
+            # run plans the whole install and leaves the two chpasswd steps
+            # with nothing to say.
             config, root_password, user_password = load(Path(args.config)), "", ""
         else:
             config, root_password, user_password = collect()
@@ -203,15 +199,203 @@ def main(argv: list[str] | None = None) -> int:
         print("\n".join(format_plan(steps)))
         return 0
 
-    # Executing a partial install would leave a wiped disk with no bootloader
-    # and no user, which is worse than not starting. The refusal goes away in
-    # Phase 3, when there is a whole install to run.
-    print(NOT_PORTED, file=sys.stderr)
-    print(
-        f"({len(steps)} steps planned; re-run with --dry-run to see them)",
-        file=sys.stderr,
+    execute(steps)
+
+    header("Installation Complete")
+    success(f"Base system installed on {config.disk}")
+    print("")
+    info("Next steps:")
+    print("  1. umount -R /mnt && reboot")
+    print(f"  2. Log in as {config.username}")
+    print("  3. bash ~/setup.sh")
+    print("  4. Reboot. Hyprland launches automatically on login")
+    return 0
+
+
+# ── post: on the installed system, after the reboot ─────────────────────────
+
+
+def post(args: argparse.Namespace) -> int:
+    """Deploy the desktop, in stages, reading the machine between them.
+
+    This is the one layer that cannot be planned in one go: which Hyprland
+    landed is a question only answerable after HyDE's own installer has run.
+    Each stage is still planned in full before it runs, and every reading
+    between them is a named field on `Observed` rather than a call buried in a
+    branch.
+    """
+    import getpass
+    import os
+    import time
+    from dataclasses import replace
+
+    from . import prompts, run
+    from .config import Config
+    from .plan.post import (
+        HYDE_LUA_ENTRY,
+        ZSHRC_MARKER,
+        Observed,
+        PostAnswers,
+        config_format_warning,
+        home_of,
+        plan_autolaunch,
+        plan_hyde,
+        plan_shell,
+        plan_tools,
+        plan_wheel,
     )
-    return 3
+    from .prompts import Aborted, header, success, warn
+    from .run import execute, format_plan
+
+    username = getpass.getuser()
+    # Only the fields the post-install layer reads are meaningful here; the
+    # disk was decided before the reboot and is nothing to do with this stage.
+    config = Config(disk="/dev/null", efi=True, username=username)
+    home = home_of(username)
+
+    hyde_zshrc = f"{home}/.config/zsh/.zshrc"
+    observed = Observed(
+        has_yay=run.which("yay"),
+        has_hyde_checkout=run.exists(f"{home}/HyDE/.git"),
+        zshrc_configured=run.contains(hyde_zshrc, ZSHRC_MARKER),
+        pam_files=run.pam_files_needing_keyring(PAM_CANDIDATES, PAM_MARKER),
+        kernel=run.kernel_release(),
+    )
+
+    hyde_ref = os.environ.get("HYDE_REF", "master")
+    try:
+        # A dry run answers nothing: its job is to show what a run would do,
+        # and a question in the way of that makes it unusable from a script.
+        # The defaults are what it shows.
+        answers = (
+            PostAnswers(hyde_ref=hyde_ref)
+            if args.dry_run
+            else PostAnswers(editors=prompts.select_editors(), hyde_ref=hyde_ref)
+        )
+    except Aborted as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    # The backup name carries a timestamp, and a plan may not read the clock --
+    # so the clock is read here and the answer handed in.
+    backup = f"{home}/.config.backup-{time.strftime('%Y%m%d-%H%M%S')}"
+
+    stages = [
+        ("Tools", plan_tools(config, answers, observed)),
+        ("HyDE Desktop Setup", plan_hyde(config, answers, observed, backup)),
+    ]
+    if args.dry_run:
+        # A dry run cannot observe what has not happened, so it prints the plan
+        # for the machine as it is now and says so.
+        stages += [("User shell config", plan_shell(config, answers, observed))]
+        wheel = _detect_wheel(observed, ask=False)
+        stages += [
+            ("Racing Wheel", plan_wheel(answers, wheel)),
+            ("Auto-launch", plan_autolaunch(config)),
+        ]
+        for title, steps in stages:
+            print(f"# ── {title} ──")
+            print("\n".join(format_plan(steps)))
+        return 0
+
+    for title, steps in stages:
+        header(title)
+        execute(steps)
+
+    # HyDE has run: now the compositor and the config format it deployed can be
+    # compared, which is the check whose failure looks like a black screen.
+    observed = replace(
+        observed,
+        hyprland_version=run.installed_version("hyprland"),
+        has_hyde_lua=run.exists(f"{home}/{HYDE_LUA_ENTRY}"),
+    )
+    warning = config_format_warning(answers, observed)
+    if warning:
+        warn(warning)
+        warn("  This HyDE checkout predates the Lua migration. Hyprland 0.57")
+        warn("  removes .conf support entirely, so this desktop will stop")
+        warn("  starting after a future 'pacman -Syu'.")
+        warn("  Fix: HYDE_REF=master bash ~/setup.sh")
+    elif observed.hyprland_version:
+        success(
+            f"Hyprland {observed.hyprland_version} matches the config format "
+            "HyDE deployed"
+        )
+
+    header("User shell config (zinit + aliases + Starship)")
+    execute(plan_shell(config, answers, observed))
+
+    observed = _detect_wheel(observed, ask=True)
+    wheel_steps = plan_wheel(
+        replace(answers, setup_wheel=observed.wheel_id != ""), observed
+    )
+    if wheel_steps:
+        execute(wheel_steps)
+        prompts.confirm_replug()
+        if run.wheel_force_feedback_active():
+            success("Wheel bound, force feedback active")
+        else:
+            warn(
+                "No force feedback detected yet. A reboot usually settles a "
+                "fresh DKMS build."
+            )
+            warn("  Check with: cat /sys/class/input/event*/device/capabilities/ff")
+
+    header("Auto-launch Configuration")
+    execute(plan_autolaunch(config))
+
+    success("Setup complete. Reboot; Hyprland launches on login.")
+    if warning:
+        print("")
+        warn(f"BEFORE REBOOTING: {warning}")
+        warn("Run: HYDE_REF=master bash ~/setup.sh")
+    return 0
+
+
+def _detect_wheel(observed: Observed, *, ask: bool) -> Observed:
+    """Find a racing wheel, and ask about it only if there is one.
+
+    An optional section that prompted with nothing plugged in would block an
+    unattended run forever, which is the bug the bash avoided by checking
+    first. The `ask=False` path is for `--dry-run`.
+    """
+    from dataclasses import replace
+
+    from . import prompts, run
+    from .plan.post import wheel_driver_for, wheel_driver_to_install
+
+    for usb_id in run.usb_ids():
+        if wheel_driver_for(usb_id) is None:
+            continue
+        found = replace(observed, wheel_id=usb_id)
+        if not ask:
+            return found
+        driver = wheel_driver_to_install(found)
+        if prompts.confirm_wheel(usb_id, driver):
+            return found
+        prompts.info("Skipped. Re-run any time with: bash ~/setup.sh")
+        return observed
+    if ask:
+        prompts.info("No racing wheel detected, skipping")
+    return observed
+
+
+def main(argv: list[str] | None = None) -> int:
+    problem = preflight()
+    if problem is not None:
+        print(problem, file=sys.stderr)
+        return 2
+
+    args = build_parser().parse_args(argv)
+
+    if args.unattended and not args.config:
+        print(
+            "--unattended has no answers to work from; pass --config PATH",
+            file=sys.stderr,
+        )
+        return 2
+
+    return post(args) if args.stage == "post" else install(args)
 
 
 if __name__ == "__main__":

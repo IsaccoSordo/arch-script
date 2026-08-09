@@ -9,6 +9,8 @@ independently of the linter.
 
 from __future__ import annotations
 
+import platform
+import re
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
@@ -208,6 +210,106 @@ def gpu_vendors() -> tuple[str, ...]:
         if any(kind in output for kind in ("vga", "3d", "display")):
             found.append(vendor)
     return tuple(found)
+
+
+def usb_ids() -> list[str]:
+    """Every "vid:pid" on the USB bus, in the order lsusb lists them."""
+    return re.findall(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", capture(["lsusb"]))
+
+
+def kernel_release() -> str:
+    """The running kernel, as `uname -r` gives it."""
+    return platform.release()
+
+
+def installed_version(package: str) -> str:
+    """The version of an installed package, or "" if it is not installed.
+
+    Read after the thing that installs it has run, which is the whole reason
+    the post-install layer has stages.
+    """
+    line = capture(["pacman", "-Q", package])
+    if not line:
+        return ""
+    parts = line.split()
+    # "hyprland 0.57.0-1" -> "0.57.0". The pkgrel is not part of the version
+    # the config format keys off.
+    return parts[1].split("-")[0] if len(parts) > 1 else ""
+
+
+def exists(path: str) -> bool:
+    return Path(path).exists()
+
+
+def which(command: str) -> bool:
+    """Whether a command is on PATH.
+
+    yay takes minutes to build from source, so "is it already here" decides
+    whether a second run repeats that.
+    """
+    import shutil
+
+    return shutil.which(command) is not None
+
+
+def wheel_force_feedback_active() -> bool:
+    """Whether a wheel is present and exposing force feedback.
+
+    Asked after the driver was installed and the wheel replugged: a DKMS module
+    built minutes ago does not claim the device until it is reconnected, and
+    sometimes not until a reboot.
+    """
+    for name in Path("/sys/class/input").glob("event*/device/name"):
+        try:
+            device = name.read_text(encoding="utf-8", errors="replace").lower()
+        except OSError:
+            continue
+        if not any(
+            marker in device
+            for marker in (
+                "wheel",
+                "racing",
+                "fanatec",
+                "moza",
+                "simucube",
+                "simagic",
+                "thrustmaster",
+            )
+        ):
+            continue
+        capability = name.parent / "capabilities" / "ff"
+        try:
+            if capability.read_text(encoding="utf-8").strip() not in ("", "0"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def contains(path: str, text: str) -> bool:
+    """Whether a file exists and already holds `text`.
+
+    This is how the post-install layer knows a previous run got there first.
+    """
+    target = Path(path)
+    if not target.is_file():
+        return False
+    return text in target.read_text(encoding="utf-8", errors="replace")
+
+
+def pam_files_needing_keyring(
+    candidates: Sequence[str], marker: str
+) -> tuple[str, ...]:
+    """The PAM files that exist and do not yet reference the keyring module.
+
+    Both halves matter: a file that is not there cannot be edited, and one
+    edited twice is a login that stops working.
+    """
+    return tuple(
+        path
+        for path in candidates
+        if Path(path).is_file() and not contains(path, marker)
+    )
 
 
 def keymaps() -> list[str]:

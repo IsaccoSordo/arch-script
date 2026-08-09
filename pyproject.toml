@@ -88,7 +88,11 @@ mypy_path = "src:tests"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
-addopts = "-q --strict-markers"
+# `-m "not qemu"` is what actually excludes the slow suite: a marker on its own
+# only labels a test, it does not deselect it, and the default run would
+# otherwise download an ISO and boot a virtual machine. Select it with
+# `pytest -m qemu`.
+addopts = '-q --strict-markers -m "not qemu"'
 markers = [
   "qemu: boots a real Arch ISO; slow, excluded from the default run",
 ]

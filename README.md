@@ -58,15 +58,29 @@ The script is interactive (prompts for disk, hostname, keymap, timezone, passwor
 From the Arch live environment:
 
 ```bash
-# Get the script
-curl -O https://raw.githubusercontent.com/IsaccoSordo/arch-script/master/install-arch-new.sh
-chmod +x install-arch-new.sh
+# Get the repository
+pacman -Sy --noconfirm git
+git clone https://github.com/IsaccoSordo/arch-script
+cd arch-script
 
 # Run it (as root)
-./install-arch-new.sh
+./install-arch.sh
 ```
 
-The script will prompt for consent, then walk through:
+There is a second implementation in Python, being brought in to replace the
+bash. It plans the whole install and can print it before running anything:
+
+```bash
+PYTHONPATH=src python3 -m arch_installer --dry-run     # print, run nothing
+PYTHONPATH=src python3 -m arch_installer               # install
+```
+
+`install-arch.sh` is still the one to use for a real machine: it is what has
+installed working systems. Both issue the same commands — that is checked
+command-for-command by `pytest` — but the Python has not yet been through a
+full install on real hardware. See [HANDOFF.md](HANDOFF.md).
+
+Either way, the installer will prompt for consent, then walk through:
 
 1. Disk selection (primary + optional secondary disks).
 2. Hostname, username, keymap, timezone.
@@ -87,7 +101,28 @@ bash ~/setup.sh
 
 ## Configuration
 
-The defaults at the top of `install-arch-new.sh` are overridable in-place or via the interactive prompts:
+The defaults at the top of `install-arch.sh` are overridable in-place or via
+the interactive prompts. The Python takes the same answers from a TOML file
+instead, which is what makes an unattended install possible:
+
+```toml
+disk = "/dev/nvme0n1"
+efi = true
+hostname = "archbox"
+username = "user"
+swap = "8G"
+
+[[secondary]]
+device = "/dev/sdb"
+label = "data"
+mount = "/data"
+fs = "ext4"
+```
+
+```bash
+PYTHONPATH=src python3 -m arch_installer --config install.toml --dry-run
+```
+
 
 | Variable      | Default          | Purpose                                |
 | ------------- | ---------------- | -------------------------------------- |

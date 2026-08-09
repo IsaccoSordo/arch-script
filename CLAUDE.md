@@ -26,6 +26,7 @@ SKIP_NETWORK=1 tests/run.sh   # offline subset
 KEEP_BUILD=1 tests/run.sh     # keep extracted layers for inspection
 
 ruff check . && ruff format --check . && mypy && pytest
+pytest -m qemu                # a real install in a VM; slow, excluded above
 ```
 
 Config for all four Python tools is in [pyproject.toml](pyproject.toml). They
@@ -58,11 +59,11 @@ packaging quirk with no comment will be "cleaned up" by the next reader.
 
 ## Python migration
 
-All three layers now have a Python plan behind them, each proven
-command-for-command against the bash. What is missing is delivery: nothing yet
-puts the Python on the installed system, so `install-arch.sh` is still what a
-user runs and the Python plans and prints without executing. See
-[HANDOFF.md](HANDOFF.md) for the phases and their acceptance criteria.
+The port is complete and unproven. All three layers have a Python
+implementation, each diffed command-for-command against the bash, and it
+delivers itself onto the target. It has never installed a machine:
+`tests/test_qemu.py` is wired for that and has not been run, so
+`install-arch.sh` stays until it passes. See [HANDOFF.md](HANDOFF.md).
 
 **The port is verified by trace, not by review.** `pytest tests/test_parity.py`
 runs a function of the bash under shims, keeps the commands it issued, and diffs

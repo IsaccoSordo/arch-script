@@ -27,8 +27,18 @@ from arch_installer.plan import (
     plan_partitions,
     plan_secondary_disks,
 )
-from arch_installer.run import format_plan
+from arch_installer.plan.post import Observed as PostObserved
+from arch_installer.plan.post import (
+    PostAnswers,
+    plan_autolaunch,
+    plan_hyde,
+    plan_post,
+)
+from arch_installer.run import StepFailed, execute, format_plan
 from arch_installer.steps import Step
+
+POST_CONFIG = Config(disk="/dev/nvme9n9", efi=True, username="tester")
+BACKUP = "/home/tester/.config.backup-20260809-120000"
 
 LAYOUTS = [
     Config(disk="/dev/nvme9n9", efi=True, swap="8G"),
@@ -440,6 +450,130 @@ def test_the_passwords_do_reach_the_install() -> None:
     """
     fed = [s.stdin for s in planned_with_passwords() if s.argv[-1] == "chpasswd"]
     assert fed == ["root:s3cret-root-pw\n", "user:s3cret-user-pw\n"]
+
+
+# ── The rest of 40-invariants, in Python ────────────────────────────────────
+#
+# Everything above has a counterpart in `tests/suites/40-invariants.sh`, which
+# asserts the same properties against the bash. These are the remainder: the
+# ones whose bash form was a grep for a line, and which have to survive the
+# deletion of the file that line lives in.
+
+
+def test_a_failed_step_stops_the_plan() -> None:
+    """The Python shape of `set -euo pipefail`.
+
+    Without it a failed pacstrap is followed by a chroot into a system that was
+    never installed, and the run ends "successfully" on a machine that does not
+    boot.
+    """
+    ran: list[str] = []
+    plan = [
+        Step(argv=["true"], why="first"),
+        Step(argv=["false"], why="this one fails"),
+        Step(argv=["true"], why="must not run"),
+    ]
+    with pytest.raises(StepFailed):
+        for step in plan:
+            ran.append(step.why)
+            execute([step])
+    assert ran == ["first", "this one fails"]
+
+
+def test_the_consent_gate_comes_before_anything_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing runs, and nothing is even asked, before the disclaimer.
+
+    In the bash this was `require_consent` on its own line at the top of the
+    file. Here it is the first statement of `collect()`, and an abort there
+    means no plan is ever built.
+    """
+    from arch_installer import __main__, prompts
+
+    def refuse() -> None:
+        raise prompts.Aborted("Consent not given, aborting.")
+
+    def too_early(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("a question was asked before consent was given")
+
+    monkeypatch.setattr(prompts, "require_consent", refuse)
+    monkeypatch.setattr(prompts, "select_disk", too_early)
+    with pytest.raises(prompts.Aborted):
+        __main__.collect()
+
+
+def test_no_pacman_hook_is_written() -> None:
+    """`nvidia-dkms` is a provide, not a package, and hooks match real names.
+
+    The bash once shipped a hook targeting it, which therefore never fired.
+    mkinitcpio's own 90-mkinitcpio-install.hook already covers kernel and DKMS
+    rebuilds through path triggers, so the right number of hooks is none.
+    """
+    config = Config(disk="/dev/nvme9n9", efi=True, gpus=("nvidia",))
+    for step in plan(config):
+        assert "pacman.d/hooks" not in step.trace()
+
+
+def test_the_config_is_backed_up_before_hyde_overwrites_it() -> None:
+    """HyDE deploys over ~/.config wholesale. The backup is the only way back."""
+    steps = plan_hyde(POST_CONFIG, PostAnswers(), PostObserved(), BACKUP)
+    traces = [s.trace() for s in steps]
+    backup = next(i for i, t in enumerate(traces) if t.startswith("cp -r"))
+    install = next(i for i, s in enumerate(steps) if s.argv[0] == "./install.sh")
+    assert backup < install
+
+
+def test_hyde_tracks_master_and_stays_overridable() -> None:
+    """Rolling distro, rolling desktop: newest-wins is the safer default.
+
+    A frozen config eventually stops matching the compositor underneath it,
+    which is exactly how a .conf-era checkout ends up on a Hyprland that reads
+    only Lua. Pinning stays possible for when reproducibility matters more.
+    """
+    assert PostAnswers().hyde_ref == "master"
+    pinned = plan_hyde(
+        POST_CONFIG, PostAnswers(hyde_ref="v26.7.4"), PostObserved(), BACKUP
+    )
+    assert any("checkout --force v26.7.4" in s.trace() for s in pinned)
+
+
+def test_the_autolaunch_is_gated_on_tty1_and_names_hydes_entry_point() -> None:
+    """Two failures in one file.
+
+    Without the TTY1 gate an ssh login tries to start a compositor. Without
+    `-c .../hyde.lua` the non-uwsm fallback starts Hyprland with no config at
+    all: a black screen with a cursor.
+    """
+    body = plan_autolaunch(POST_CONFIG)[0].stdin or ""
+    assert "$(tty) = /dev/tty1" in body
+    assert (
+        'exec Hyprland -c "${XDG_DATA_HOME:-$HOME/.local/share}/hypr/hyde.lua"' in body
+    )
+
+
+def test_nothing_in_the_post_plan_carries_an_empty_argument() -> None:
+    """The same property as for the install plan, on the layer that runs later."""
+    steps = plan_post(
+        POST_CONFIG,
+        PostAnswers(editors=("zed",), setup_wheel=True),
+        PostObserved(wheel_id="046d:c267", kernel="6.1.0", pam_files=("/etc/pam.d/x",)),
+        BACKUP,
+    )
+    for step in steps:
+        assert all(step.argv), step.trace()
+
+
+def test_the_installer_delivers_itself() -> None:
+    """The layer that runs after the reboot has to still exist after it.
+
+    The live environment is gone by then, and with it whatever checkout the
+    installer was run from -- so the package is copied onto the target rather
+    than fetched again.
+    """
+    traces = [s.trace() for s in plan(LAYOUTS[0])]
+    assert any(t.startswith("cp -r ") and t.endswith("arch_installer") for t in traces)
+    assert any("setup.sh" in t for t in traces)
 
 
 def test_a_password_is_not_a_config_field() -> None:

@@ -22,6 +22,7 @@ from arch_installer.steps import Step
 
 from .base import plan_base
 from .chroot import plan_chroot, plan_fstab
+from .deliver import package_source, plan_delivery
 from .disk import (
     PlanError,
     part_suffix,
@@ -33,10 +34,12 @@ from .disk import (
 
 __all__ = [
     "PlanError",
+    "package_source",
     "part_suffix",
     "plan",
     "plan_base",
     "plan_chroot",
+    "plan_delivery",
     "plan_fstab",
     "plan_partitions",
     "plan_secondary_disks",
@@ -46,7 +49,10 @@ __all__ = [
 
 
 def plan(
-    config: Config, root_password: str = "", user_password: str = ""
+    config: Config,
+    root_password: str = "",
+    user_password: str = "",
+    source: str | None = None,
 ) -> list[Step]:
     """The ordered plan for one install, as far as it has been ported.
 
@@ -68,4 +74,5 @@ def plan(
         *plan_fstab(config),
         *plan_chroot(config, root_password, user_password),
         *plan_secondary_ownership(config),
+        *plan_delivery(config, source if source is not None else package_source()),
     ]
