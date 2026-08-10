@@ -119,6 +119,22 @@ apps = [
   "gvfs-mtp",
   "file-roller",
   "mpv",
+  # mpv depends on `jack`, and two packages provide it. Not a choice between
+  # an old one and a new one: jack2 is the standalone JACK server, and
+  # pipewire-jack serves the same libjack ABI from PipeWire instead. They
+  # cannot both be installed, and pipewire-jack says so -- it conflicts with
+  # jack2 by name.
+  #
+  # HyDE installs pipewire-jack. So an unattended pacman taking the first
+  # provider here, which is jack2, plants a conflict that surfaces much later:
+  # HyDE's transaction becomes unresolvable, `lua` was in it, and its installer
+  # dies looking for a Lua interpreter with nothing pointing back at mpv.
+  #
+  # The cost of naming it: JACK clients go through PipeWire, and there is no
+  # standalone jackd on this machine. That is the normal arrangement for the
+  # desktop this installs, and the alternative is a desktop that fails to
+  # deploy.
+  "pipewire-jack",
   "imv",
   "gnome-keyring",
   "libsecret",

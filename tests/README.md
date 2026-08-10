@@ -3,15 +3,24 @@
 ```bash
 pip install '.[dev]'
 
-pytest                        # everything except the VM run
-pytest -m qemu                # a real install in a virtual machine
+pytest                        # everything except the VM runs
+pytest -m qemu                # four real installs in a virtual machine
+pytest -m desktop             # and the desktop deployed onto one
 SKIP_NETWORK=1 pytest         # skips the package-resolution test
 ruff check . && ruff format --check . && mypy
 ```
 
-Only two tests need anything beyond Python.
-`test_packages.py` wants network and either a local `pacman` or docker, and `test_qemu.py` wants qemu.
-Both skip with a reason rather than passing quietly.
+Only three tests need anything beyond Python.
+`test_packages.py` wants network and either a local `pacman` or docker; `test_qemu.py` and `test_qemu_desktop.py` want qemu, and the UEFI installs want OVMF.
+All of them skip with a reason rather than passing quietly.
+
+The VM suites work in `~/.cache/arch-installer`, or wherever `$ARCH_ISO_CACHE` points.
+The ISO stays, because it is 1.5 GB and the same one all month.
+Disk images do not: a case that passes deletes its own, and a case that fails keeps it to be booted by hand.
+The serial transcripts are kept either way, since they are the only account of what a machine did.
+
+CI runs the installs on every pull request that touches `src/` or `tests/`, and the desktop deploy weekly.
+The split is deliberate: the installs gate merges, and the desktop deploy depends on HyDE and the AUR, so a break upstream would otherwise block changes that have nothing to do with it.
 
 ## Why the destructive path is testable at all
 
@@ -48,6 +57,7 @@ That is why most of what follows can assert what a wipe would actually do, on a 
 | `test_stdlib_only.py` | No third-party import reaches the installer |
 | `test_cli.py` | The interpreter preflight, exit codes, and both stages |
 | `test_qemu.py` | Four real installs in a VM, each booted afterwards. Excluded from the default run |
+| `test_qemu_desktop.py` | HyDE deployed on one of those machines. Excluded from that too |
 
 ## Safety invariants
 
@@ -114,7 +124,12 @@ What each install is then checked against is not its own closing message: a one-
 The first thing any of it caught was `chpasswd` refusing an empty password, which failed the run two steps from the end, on a disk already wiped, installed onto and given a bootloader.
 Every other test checks what the installer would do, which cannot catch a wrong order of two independent steps or a missing `sync`.
 
-The post-install layer is still not covered.
-It runs on the installed system, as the user, and pulls HyDE and the AUR down with it.
+`pytest -m desktop` covers the layer after the reboot, and is excluded from `pytest -m qemu` as well as from the default run, because it takes ten minutes rather than three.
+It installs a machine, boots it, and runs `bash ~/setup.sh` on it exactly as the closing message tells a person to, against the real AUR and the real HyDE.
+Two pieces of scaffolding go on the target first: passwordless sudo, since an unattended install sets no password and every step in that layer uses sudo, and answers on stdin, which is a person holding down Enter.
 
-Nor is any of this run against real hardware, which is where firmware stops behaving like OVMF.
+It found both of the bugs that made it worth writing.
+`~/setup.sh` failed on the first run of every fresh machine, because `tee` does not create `~/.config/environment.d`.
+And `mpv` pulled in jack2 as the `jack` provider, which conflicts with the pipewire-jack HyDE installs later, so the transaction carrying `lua` was abandoned and HyDE's installer died looking for a Lua interpreter.
+
+None of it runs against real hardware, which is where firmware stops behaving like OVMF.

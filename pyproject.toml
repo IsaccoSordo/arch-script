@@ -88,11 +88,16 @@ mypy_path = "src:tests"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
-# `-m "not qemu"` is what actually excludes the slow suite: a marker on its own
-# only labels a test, it does not deselect it, and the default run would
-# otherwise download an ISO and boot a virtual machine. Select it with
-# `pytest -m qemu`.
-addopts = '-q --strict-markers -m "not qemu"'
+# `-m "not qemu and not desktop"` is what actually excludes the slow suites: a
+# marker on its own only labels a test, it does not deselect it, and the
+# default run would otherwise download an ISO and boot a virtual machine.
+# Select them with `pytest -m qemu` and `pytest -m desktop`.
+#
+# Two markers rather than one because they are an order of magnitude apart:
+# the installs take minutes, and the desktop deploy takes most of an hour, so
+# `pytest -m qemu` has to be able to leave it out.
+addopts = '-q --strict-markers -m "not qemu and not desktop"'
 markers = [
   "qemu: boots a real Arch ISO; slow, excluded from the default run",
+  "desktop: deploys HyDE on an installed system; very slow, excluded from both",
 ]

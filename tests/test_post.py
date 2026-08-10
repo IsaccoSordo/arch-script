@@ -17,6 +17,7 @@ from arch_installer.plan.post import (
     config_format_warning,
     kernel_at_least,
     plan_hyde,
+    plan_post,
     plan_shell,
     plan_tools,
     plan_wheel,
@@ -195,6 +196,42 @@ def test_a_matching_pair_says_nothing() -> None:
 def test_hyprland_not_installed_says_nothing() -> None:
     """Nothing to check against, and a warning would be a guess."""
     assert not config_format_warning(PostAnswers(), Observed())
+
+
+# ── Writing files ───────────────────────────────────────────────────────────
+
+
+def test_every_write_creates_the_directory_it_writes_into() -> None:
+    """`tee` does not create directories, and on a fresh machine none of these
+    exist yet.
+
+    This is what stopped the whole layer on the first run of `~/setup.sh`:
+    `~/.config/environment.d` was not there, `tee` exited 1, and the plan
+    stopped before HyDE was even cloned. The message named Firefox, so it read
+    as a Firefox problem.
+    """
+    steps = plan_post(CONFIG, PostAnswers(), Observed(), BACKUP)
+    made = {s.argv[-1] for s in steps if s.command == "mkdir"}
+    for step in steps:
+        if step.command != "tee":
+            continue
+        directory = step.argv[-1].rsplit("/", 1)[0]
+        assert directory in made, (
+            f"{step.argv[-1]} is written into an unmade {directory}"
+        )
+
+
+def test_the_jack_provider_is_named_rather_than_defaulted() -> None:
+    """`mpv` depends on `jack`, and two packages provide it.
+
+    An unattended pacman takes the first, jack2. HyDE installs pipewire-jack
+    afterwards, they conflict, and the transaction that would have carried
+    `lua` is abandoned -- so HyDE's installer fails looking for a Lua
+    interpreter, several steps away from the package that caused it.
+    """
+    traces = [s.trace() for s in plan_tools(CONFIG, PostAnswers(), Observed())]
+    apps = next(t for t in traces if "mpv" in t)
+    assert "pipewire-jack" in apps
 
 
 # ── Running it twice ────────────────────────────────────────────────────────

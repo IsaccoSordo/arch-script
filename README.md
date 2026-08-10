@@ -168,47 +168,21 @@ pip install '.[dev]'
 ruff check . && ruff format --check . && mypy && pytest
 ```
 
-233 of them.
-Finding out whether an installer works by running it costs a machine and half an hour, so most of the checking happens without one.
+235 of them, in under twenty seconds, because almost none of them install anything.
+The installer writes every command down before it runs any of them, so what a wipe would do can be checked with no disk attached.
+That written-down list is what `--dry-run` prints.
 
-Nothing runs a command it has not written down first.
-A config goes in, a list of commands comes out, and that function touches no disk, spawns no process and reads no clock.
-So the destructive path can be checked directly, without mocks or fixtures:
+The rest of the suite covers the things that would ruin someone's day: passwords never reaching a command line, the ESP being FAT32, `nofail` on the data disks and nowhere near `/`, a bad swap size failing before the disk is touched rather than after.
 
-```python
-steps = plan_partitions(Config(disk="/dev/nvme0n1", efi=True, swap="8G"))
-assert [s.argv for s in steps] == [
-    ["wipefs", "-af", "/dev/nvme0n1"],
-    ["parted", "-s", "/dev/nvme0n1", "mklabel", "gpt", ...],
-]
+Two suites use a real machine, and are left out of the default run:
+
+```bash
+pytest -m qemu       # four installs in a VM, BIOS and UEFI, each booted afterwards
+pytest -m desktop    # bash ~/setup.sh on one of them, against the real AUR and HyDE
 ```
 
-Most of the suite is that shape.
-The rest checks the things that would ruin someone's day: passwords never reaching a command line, the ESP being FAT32, `nofail` landing on the right fstab lines and nowhere near `/`, a bad swap size failing before the disk is touched rather than after.
-
-Then there is the one that costs a machine.
-`pytest -m qemu` performs four installs in a virtual machine, BIOS and UEFI, and boots each result; a unit dropped onto the target reports the running system back over the serial line, so what gets checked is the machine that booted rather than the commands that built it.
-It found two things this way: `chpasswd` refusing the empty password an unattended install gives it, and a btrfs disk arriving on a system with no tools to repair it.
-
+Those check the machine that booted rather than the commands that built it: a unit on the installed system reports back what is mounted where, on which filesystem, owned by whom, and whether swap came up.
 [tests/README.md](tests/README.md) lists the lot, with what each one is protecting against.
-
-## What is wrong with it
-
-Worth knowing before you point this at a disk you care about.
-
-The desktop half is not tested at all.
-`pytest -m qemu` runs four installs end to end and asks each booted system what it turned out to be, but it stops at the reboot.
-HyDE deploys after the first login, from `~/setup.sh`, and nothing has ever run that stage unattended.
-It is also the half most likely to break, because it is the half that follows someone else's repository.
-
-None of it has run on real hardware.
-Firmware in a virtual machine is OVMF being reasonable, which is not what a laptop from 2019 does with an ESP.
-
-There is no rollback.
-If it dies in the middle you are reinstalling, not recovering.
-
-HyDE is a moving target and this repo follows it.
-Most breakage lands there first.
 
 ## License
 

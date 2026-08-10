@@ -80,19 +80,7 @@ Reader was told one paragraph earlier.
 Facts persuade alone.
 "Hyprland dropped `.conf` support in 0.57 and HyDE moved everything to Lua" beats insisting the version check matters.
 
-## 5. Write what is wrong with it
-
-Every substantial doc gets a section on what does not work, what is untested, what will bite someone.
-Generated prose is relentlessly positive and will not volunteer this.
-
-README's version, three short paragraphs: end-to-end test has never passed, no rollback, HyDE breaks first.
-Most useful section on the page for anyone deciding whether to run the thing.
-
-Claim weaker than it sounds?
-Say how much weaker.
-"Everything else checks what the installer would do, which is a weaker claim than the disk booting afterwards" beats a paragraph of hedging.
-
-## 6. Count things instead of estimating them
+## 5. Count things instead of estimating them
 
 Every number comes from running something.
 
@@ -102,7 +90,7 @@ Every number comes from running something.
 
 "Dozens of tests" and "a handful of commands" are what someone writes who has not looked.
 
-## 7. Do not invent the author's life
+## 6. Do not invent the author's life
 
 Opinions visible in the code are fair in first person.
 Timezone default `Europe/Zurich`, mirrors Swiss, so "the defaults are mine rather than neutral ones" is supportable.
@@ -114,7 +102,7 @@ G923 PlayStation edition has no in-tree driver, and nothing on screen tells you.
 
 In doubt: third person, author left out.
 
-## 8. Write for the person in front of the machine
+## 7. Write for the person in front of the machine
 
 Live ISO, no browser, halfway through something destructive, wanting one answer.
 

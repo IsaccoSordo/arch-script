@@ -590,7 +590,8 @@ def test_the_autolaunch_is_gated_on_tty1_and_names_hydes_entry_point() -> None:
     `-c .../hyde.lua` the non-uwsm fallback starts Hyprland with no config at
     all: a black screen with a cursor.
     """
-    body = plan_autolaunch(POST_CONFIG)[0].stdin or ""
+    written = next(s for s in plan_autolaunch(POST_CONFIG) if s.command == "tee")
+    body = written.stdin or ""
     assert "$(tty) = /dev/tty1" in body
     assert (
         'exec Hyprland -c "${XDG_DATA_HOME:-$HOME/.local/share}/hypr/hyde.lua"' in body

@@ -191,10 +191,21 @@ def home_of(username: str) -> str:
     return f"/home/{username}"
 
 
-def _write(path: str, content: str, why: str, *, append: bool = False) -> Step:
-    """Write, or append to, a file."""
+def _write(path: str, content: str, why: str, *, append: bool = False) -> list[Step]:
+    """Write, or append to, a file, creating the directory it goes in.
+
+    The `mkdir` is not defensive tidiness. `tee` does not create directories,
+    and on a machine that has just been installed most of these do not exist
+    yet: `~/.config/environment.d` is the one that stopped this layer dead on
+    every fresh install, at the first thing the user is told to run. It read
+    as a Firefox problem and was a missing directory.
+    """
+    directory = path.rsplit("/", 1)[0]
     flag = ["-a"] if append else []
-    return Step(argv=["tee", *flag, path], why=why, stdin=content)
+    return [
+        Step(argv=["mkdir", "-p", directory], why=f"Create {directory}"),
+        Step(argv=["tee", *flag, path], why=why, stdin=content),
+    ]
 
 
 # ── Stage 1: tools, before HyDE ─────────────────────────────────────────────
@@ -265,7 +276,7 @@ def plan_tools(config: Config, answers: PostAnswers, observed: Observed) -> list
             argv=["sudo", "pacman", "-S", "--noconfirm", "--needed", *SETS["cli"]],
             why="Install the shell and CLI tools",
         ),
-        _write(
+        *_write(
             f"{home}/.config/starship.toml",
             STARSHIP,
             "Write the Starship prompt config",
@@ -287,12 +298,10 @@ def plan_tools(config: Config, answers: PostAnswers, observed: Observed) -> list
             )
         )
 
-    steps.append(
-        _write(
-            f"{home}/.config/environment.d/firefox.conf",
-            FIREFOX_ENV,
-            "Run Firefox natively on Wayland",
-        )
+    steps += _write(
+        f"{home}/.config/environment.d/firefox.conf",
+        FIREFOX_ENV,
+        "Run Firefox natively on Wayland",
     )
     return steps
 
@@ -390,13 +399,11 @@ def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list
     ]
 
     if not observed.zshrc_configured:
-        steps.append(
-            _write(
-                hyde_zshrc,
-                ZSHRC_BLOCK,
-                "Append zinit, the aliases and the prompt setup to HyDE's .zshrc",
-                append=True,
-            )
+        steps += _write(
+            hyde_zshrc,
+            ZSHRC_BLOCK,
+            "Append zinit, the aliases and the prompt setup to HyDE's .zshrc",
+            append=True,
         )
 
     primary = editor_for(answers.editors[0]).command
@@ -407,7 +414,7 @@ def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list
             argv=["sed", "-i", "/^export EDITOR=/d", hyde_zshrc],
             why="Drop any EDITOR line from a previous run",
         ),
-        _write(
+        *_write(
             hyde_zshrc,
             f"export EDITOR={primary}\n",
             f"Set EDITOR to {primary}",
@@ -504,13 +511,11 @@ def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
 
 def plan_autolaunch(config: Config) -> list[Step]:
     """Start Hyprland on TTY1, and only there."""
-    return [
-        _write(
-            f"{home_of(config.username)}/.zprofile",
-            ZPROFILE,
-            "Start Hyprland automatically on a TTY1 login, through uwsm",
-        )
-    ]
+    return _write(
+        f"{home_of(config.username)}/.zprofile",
+        ZPROFILE,
+        "Start Hyprland automatically on a TTY1 login, through uwsm",
+    )
 
 
 def plan_post(

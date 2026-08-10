@@ -12,10 +12,15 @@ The first run downloads a 1.5 GB ISO into `~/.cache/arch-installer`, or
 wherever `$ARCH_ISO_CACHE` points, and keeps it. After that each install takes
 about three minutes with KVM, and much longer without.
 
-Three installs rather than one, because the interesting paths are the ones a
+Four installs rather than one, because the interesting paths are the ones a
 single config never reaches: the ESP and `grub-install --target=x86_64-efi`
 only exist under UEFI, the partition numbering moves when swap is asked for,
-and a secondary disk is either formatted or adopted with the data left on it.
+and a secondary disk is either formatted, or adopted with the data left on it,
+and formatted either ext4 or btrfs.
+
+The desktop layer that runs after all this is in `test_qemu_desktop.py`, which
+borrows the machinery here and is excluded separately, because it takes the
+better part of an hour.
 
 What each one is checked against is not the installer's own closing message.
 A one-shot unit goes onto the target and reports the system back over the
@@ -101,6 +106,7 @@ HOST_FROM_GUEST = "10.0.2.2"
 # for. Arch first, then the paths Debian and Fedora use.
 OVMF_CANDIDATES = (
     ("/usr/share/edk2/x64/OVMF_CODE.4m.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd"),
+    ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
     ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
     ("/usr/share/edk2/ovmf/OVMF_CODE.fd", "/usr/share/edk2/ovmf/OVMF_VARS.fd"),
 )
@@ -114,10 +120,10 @@ INSTALLED = "ARCH-INSTALLER-EXIT 0"
 
 # And what the installed system says about itself, on its own first boot.
 REPORT_DONE = "VERIFY-DONE"
-# Unanchored at the front on purpose. The report shares the serial line with a
-# getty, whose login prompt ends without a newline, so the first report line
-# can arrive with "qemu-arch login: " still in front of it.
-REPORT_LINE = re.compile(r"VERIFY ([a-z_]+)=(.*)$", re.MULTILINE)
+# Unanchored at the front, which costs nothing now that the report has a serial
+# port to itself, and covers the case where something else in the guest has
+# written a partial line to it first.
+REPORT_LINE = re.compile(r"VERIFY ([a-z0-9_]+)=(.*)$", re.MULTILINE)
 
 USERNAME = "tester"
 HOSTNAME = "qemu-arch"
@@ -145,8 +151,24 @@ class Case:
     # Shell run inside the ISO before the installer, for a disk that has to
     # already have something on it.
     prepare: str = ""
+    # Shell run inside the ISO after a successful install, against the target
+    # mounted at /mnt. Scaffolding only: whatever the boot afterwards needs in
+    # place that the installer has no reason to put there.
+    after_install: str = ""
     swap_mb: tuple[int, int] = (0, 0)
     mounts: tuple[str, ...] = ()
+    # Extra files served to the guest, as (name, body). What `after_install`
+    # curls down.
+    extra_payload: tuple[tuple[str, str], ...] = ()
+    # The machine, and what the boot after the install waits for. A desktop
+    # deploy needs all of these bigger than an install does.
+    disk_size: str = DISK_SIZE
+    memory: str = MEMORY
+    cpus: str = "2"
+    headroom: int = DISK_HEADROOM
+    boot_until: str = REPORT_DONE
+    boot_timeout: int = BOOT_TIMEOUT
+    boot_stall: int | None = None
 
 
 BIOS = Case(
@@ -311,7 +333,7 @@ UNIVERSAL = {
 # what is being checked.
 AUTOMATION = """\
 #!/usr/bin/env bash
-exec > /dev/ttyS0 2>&1
+exec > /dev/ttyS1 2>&1
 exec 9> /tmp/automation.lock
 flock -n 9 || exit 0
 
@@ -341,6 +363,8 @@ if [ "$status" -eq 0 ]; then
     curl -fsS -o /mnt/etc/systemd/system/qemu-verify.service \\
         http://@HOST@:@PORT@/qemu-verify.service
     arch-chroot /mnt systemctl enable qemu-verify.service
+
+    @AFTER@
 fi
 
 umount -R /mnt
@@ -355,7 +379,7 @@ systemctl poweroff -f
 # nothing shows up here as a missing or wrong answer.
 VERIFY = f"""\
 #!/usr/bin/env bash
-exec > /dev/ttyS0 2>&1
+exec > /dev/ttyS1 2>&1
 
 say() {{ echo "VERIFY $1=$2"; }}
 mounted() {{ findmnt -no "$2" "$1" 2>/dev/null; }}
@@ -487,10 +511,18 @@ def build_payload(case: Case, into: Path, port: int) -> None:
         AUTOMATION.replace("@HOST@", HOST_FROM_GUEST)
         .replace("@PORT@", str(port))
         .replace("@PREPARE@", case.prepare)
+        .replace(
+            "@AFTER@",
+            case.after_install.replace("@HOST@", HOST_FROM_GUEST).replace(
+                "@PORT@", str(port)
+            ),
+        )
     )
     (into / "automated.sh").write_text(automation, encoding="utf-8")
     (into / "verify.sh").write_text(VERIFY, encoding="utf-8")
     (into / "qemu-verify.service").write_text(VERIFY_UNIT, encoding="utf-8")
+    for name, body in case.extra_payload:
+        (into / name).write_text(body, encoding="utf-8")
 
 
 def _without_caches(entry: tarfile.TarInfo) -> tarfile.TarInfo | None:
@@ -560,24 +592,57 @@ def firmware_args(case: Case, work: Path) -> list[str]:
     ]
 
 
-def run_vm(*args: str, log: Path, until: str, timeout: int) -> str:
-    """Boot a machine, and give back its serial output.
+def run_vm(
+    *args: str,
+    log: Path,
+    report: Path,
+    until: str,
+    timeout: int,
+    memory: str = MEMORY,
+    cpus: str = "2",
+    stall: int | None = None,
+) -> str:
+    """Boot a machine, and give back everything it said, both lines at once.
+
+    Two serial ports, because they are for two different things and sharing
+    one cost an hour to find out. `log` is ttyS0: the kernel, GRUB, and the
+    getty the installed system runs there. `report` is ttyS1, which nothing in
+    the guest owns, and which is where every script this suite puts on a
+    machine writes.
+
+    Sharing ttyS0 does not fail, it stops. A script writing to the console is
+    a background process group on a terminal a getty keeps re-initialising,
+    and the write that lands during one of those gets SIGTTOU. The process is
+    suspended, mid-line, and from out here that is indistinguishable from a
+    package manager taking its time.
 
     Returns as soon as `until` shows up, or when QEMU exits, or when the
     timeout runs out -- in every case with whatever the machine had said by
     then, because that transcript is the only diagnosis available afterwards.
+
+    `stall` gives up early on a machine that has stopped saying anything for
+    that many seconds. A long job is allowed to take hours; what it is not
+    allowed to do is sit at a prompt nobody is going to answer, and from the
+    outside those two look identical until the silence is measured.
     """
-    accel = ["-enable-kvm"] if Path("/dev/kvm").exists() else []
+    # Writable rather than merely present. On a CI runner /dev/kvm exists and
+    # belongs to a group the job is not in, and asking QEMU for acceleration it
+    # cannot have fails the boot outright -- where falling back to emulation
+    # only makes it slow.
+    accel = ["-enable-kvm"] if os.access("/dev/kvm", os.R_OK | os.W_OK) else []
     log.write_text("", encoding="utf-8")
+    report.write_text("", encoding="utf-8")
     # QEMU's own complaints go to a file rather than a pipe nothing reads,
     # which fills and stops the machine. They are also the whole diagnosis when
     # a machine says nothing at all: a refused option or an image it could not
     # open looks exactly like a boot that hung.
     errors = log.with_suffix(".qemu.err")
 
-    def collected() -> str:
-        transcript = log.read_text(encoding="utf-8", errors="replace")
-        return transcript or errors.read_text(encoding="utf-8", errors="replace")
+    def said() -> str:
+        """Both ports, the reporting one first. Every assertion reads this."""
+        spoken = report.read_text(encoding="utf-8", errors="replace")
+        spoken += log.read_text(encoding="utf-8", errors="replace")
+        return spoken or errors.read_text(encoding="utf-8", errors="replace")
 
     with errors.open("w", encoding="utf-8") as sink:
         process = subprocess.Popen(
@@ -585,14 +650,18 @@ def run_vm(*args: str, log: Path, until: str, timeout: int) -> str:
                 "qemu-system-x86_64",
                 *accel,
                 "-m",
-                MEMORY,
+                memory,
                 "-smp",
-                "2",
+                cpus,
                 "-display",
                 "none",
                 "-no-reboot",
+                # Order is the device order: the first is ttyS0, the second
+                # ttyS1.
                 "-serial",
                 f"file:{log}",
+                "-serial",
+                f"file:{report}",
                 *args,
             ],
             stdout=subprocess.DEVNULL,
@@ -600,13 +669,19 @@ def run_vm(*args: str, log: Path, until: str, timeout: int) -> str:
             text=True,
         )
     deadline = time.monotonic() + timeout
+    spoke_last = time.monotonic()
+    spoken = 0
     try:
         while True:
-            transcript = log.read_text(encoding="utf-8", errors="replace")
+            transcript = said()
             if until in transcript or any(dead in transcript for dead in GAVE_UP):
-                return collected()
+                return transcript
             if process.poll() is not None or time.monotonic() > deadline:
-                return collected()
+                return transcript
+            if len(transcript) != spoken:
+                spoken, spoke_last = len(transcript), time.monotonic()
+            elif stall is not None and time.monotonic() - spoke_last > stall:
+                return transcript
             time.sleep(2)
     finally:
         if process.poll() is None:
@@ -626,19 +701,35 @@ def tail(transcript: str, lines: int = 60) -> str:
     return "\n".join(transcript.splitlines()[-lines:])
 
 
-# ── The test ────────────────────────────────────────────────────────────────
+# ── Running one ─────────────────────────────────────────────────────────────
 
 
-@requires_qemu
-@pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
-def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -> None:
-    """The end of the coverage gap.
+@dataclass(frozen=True)
+class Ran:
+    """What one case left behind: two transcripts and the directory it used."""
 
-    Everything else in this repo checks what the installer *would* do. This
-    runs it, on a real kernel, against real block devices, boots what it
-    produced and asks that system what it is. If the ESP is formatted wrong, if
-    GRUB lands in the wrong place, if fstab names a partition that is not
-    there, if an adopted disk gets wiped after all, this is what says so.
+    install: str
+    booted: str
+    work: Path
+
+
+def discard_images(work: Path) -> None:
+    """Drop the disk images, keep everything that can be read afterwards.
+
+    Called once a case has passed, because a green run's images are tens of
+    gigabytes nobody is going to look at. A failing case never reaches this,
+    which is the point: its disk is still there to be booted by hand, and the
+    serial logs stay either way.
+    """
+    for image in (*work.glob("*.qcow2"), *work.glob("*.fd")):
+        image.unlink(missing_ok=True)
+
+
+def perform(case: Case, tmp_path: Path) -> Ran:
+    """Install, then boot what was installed. Both transcripts come back.
+
+    Shared with the desktop test, which is the same install followed by a much
+    longer first boot.
     """
     if case.efi and ovmf() is None:
         pytest.skip("needs OVMF; install edk2-ovmf")
@@ -653,10 +744,15 @@ def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -
     # The disk images live beside the ISO rather than under `tmp_path`, because
     # /tmp is a tmpfs on Arch and a base system installed into a tmpfs is a base
     # system installed into RAM. It fills, the guest starts failing every write,
-    # and pacman blames the mirrors. The serial logs, which are what anyone
-    # reads afterwards, do stay in `tmp_path`.
-    if shutil.disk_usage(cache).free < DISK_HEADROOM:
-        pytest.skip(f"{cache} needs {DISK_HEADROOM // 1024**3} GB free for the install")
+    # and pacman blames the mirrors.
+    #
+    # The serial logs go there too, next to the image they describe. They are
+    # the only account of a run that takes an hour, and a tmpfs does not
+    # survive the machine being rebooted halfway through one.
+    if shutil.disk_usage(cache).free < case.headroom:
+        pytest.skip(
+            f"{cache} needs {case.headroom // 1024**3} GB free for this install"
+        )
     # A directory per case, cleared on the way in rather than out, so exactly
     # one set of images is ever on disk per case and a failed install is still
     # there to be booted by hand.
@@ -664,7 +760,7 @@ def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
 
-    disks = [qcow2(work / "disk.qcow2", DISK_SIZE)]
+    disks = [qcow2(work / "disk.qcow2", case.disk_size)]
     disks += [
         qcow2(work / f"extra{n}.qcow2", EXTRA_DISK_SIZE)
         for n in range(1, case.extra_disks + 1)
@@ -695,13 +791,13 @@ def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -
             "-cdrom",
             str(iso),
             *attached,
-            log=tmp_path / "install.log",
+            log=work / "install.log",
+            report=work / "install-report.log",
             until=DONE,
             timeout=INSTALL_TIMEOUT,
+            memory=case.memory,
+            cpus=case.cpus,
         )
-
-    assert INSTALLED in install, tail(install)
-    assert "Installation Complete" in install, tail(install)
 
     # Boot the disk this time, with no ISO attached. Nothing but a bootloader
     # in the place that firmware looks, on a filesystem it can read, gets this
@@ -712,10 +808,36 @@ def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -
         *attached,
         "-boot",
         "c",
-        log=tmp_path / "boot.log",
-        until=REPORT_DONE,
-        timeout=BOOT_TIMEOUT,
+        log=work / "boot.log",
+        report=work / "boot-report.log",
+        until=case.boot_until,
+        timeout=case.boot_timeout,
+        memory=case.memory,
+        cpus=case.cpus,
+        stall=case.boot_stall,
     )
+    return Ran(install=install, booted=booted, work=work)
+
+
+# ── The tests ───────────────────────────────────────────────────────────────
+
+
+@requires_qemu
+@pytest.mark.parametrize("case", CASES, ids=[case.name for case in CASES])
+def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -> None:
+    """The end of the coverage gap.
+
+    Everything else in this repo checks what the installer *would* do. This
+    runs it, on a real kernel, against real block devices, boots what it
+    produced and asks that system what it is. If the ESP is formatted wrong, if
+    GRUB lands in the wrong place, if fstab names a partition that is not
+    there, if an adopted disk gets wiped after all, this is what says so.
+    """
+    ran = perform(case, tmp_path)
+    install, booted = ran.install, ran.booted
+
+    assert INSTALLED in install, tail(install)
+    assert "Installation Complete" in install, tail(install)
     assert REPORT_DONE in booted, tail(booted)
 
     report = reported(booted)
@@ -731,3 +853,5 @@ def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -
     # boot costs a mount rather than the machine.
     for mount in case.mounts:
         assert report[f"{mount.lstrip('/')}_nofail"] == "yes", tail(booted)
+
+    discard_images(ran.work)
