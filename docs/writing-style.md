@@ -85,8 +85,8 @@ Facts persuade alone.
 Every number comes from running something.
 
     51 commands in a default plan     python3 -m arch_installer --dry-run | grep -c '^[^#]'
-    70 package names                  from data/packages.toml
-    231 tests                         pytest
+    72 package names                  from data/packages.toml
+    235 tests                         pytest
 
 "Dozens of tests" and "a handful of commands" are what someone writes who has not looked.
 

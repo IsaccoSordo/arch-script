@@ -99,7 +99,7 @@ Secondary disks get `nofail` in fstab, so the day a data drive dies you get a de
 
 ## What ends up on the machine
 
-All seventy package names live in [data/packages.toml](src/arch_installer/data/packages.toml), and the test suite resolves each one against live Arch repos and the AUR.
+All seventy-two package names live in [data/packages.toml](src/arch_installer/data/packages.toml), and the test suite resolves each one against live Arch repos and the AUR.
 Arch renames things from time to time, and this is how I hear about it before an install does.
 
 Before the reboot: `base`, `base-devel`, kernel and headers, NetworkManager, git, curl, wget, zsh, python, GRUB, and the drivers for whichever GPUs are actually on the PCI bus.
