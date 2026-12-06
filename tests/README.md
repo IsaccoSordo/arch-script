@@ -99,6 +99,9 @@ Each one corresponds to a way a real install could hurt someone.
 - The consent gate comes first.
   Nothing runs, and nothing is even asked, before the disclaimer is accepted.
 - `~/.config` is backed up before HyDE overwrites it, and the auto-launch is gated on TTY1 so an ssh login does not try to start a compositor.
+- HyDE's installer is the last step of the desktop layer.
+  It ends by offering to reboot, and a yes kills the run on the spot.
+  On a real machine the shell config, the wheel and the auto-launch all came after it, and none of them ran.
 - The installer delivers itself.
   The live environment is gone after the reboot, so the package is copied onto the target rather than fetched again.
 

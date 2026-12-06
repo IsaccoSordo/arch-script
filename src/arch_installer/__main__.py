@@ -258,11 +258,12 @@ def post(args: argparse.Namespace) -> int:
         home_of,
         plan_autolaunch,
         plan_hyde,
+        plan_hyde_checkout,
         plan_shell,
         plan_tools,
         plan_wheel,
     )
-    from .prompts import Aborted, header, success, warn
+    from .prompts import Aborted, header, info, success, warn
     from .run import execute, format_plan
 
     username = getpass.getuser()
@@ -285,11 +286,15 @@ def post(args: argparse.Namespace) -> int:
         # A dry run answers nothing: its job is to show what a run would do,
         # and a question in the way of that makes it unusable from a script.
         # The defaults are what it shows.
-        answers = (
-            PostAnswers(hyde_ref=hyde_ref)
-            if args.dry_run
-            else PostAnswers(editors=prompts.select_editors(), hyde_ref=hyde_ref)
-        )
+        if args.dry_run:
+            answers = PostAnswers(hyde_ref=hyde_ref)
+        else:
+            # Every question before anything runs. HyDE's installer goes last
+            # and can end in a reboot, so a question asked after it may never
+            # be asked at all.
+            answers = PostAnswers(editors=prompts.select_editors(), hyde_ref=hyde_ref)
+            observed = _detect_wheel(observed, ask=True)
+            answers = replace(answers, setup_wheel=observed.wheel_id != "")
     except Aborted as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -298,27 +303,53 @@ def post(args: argparse.Namespace) -> int:
     # so the clock is read here and the answer handed in.
     backup = f"{home}/.config.backup-{time.strftime('%Y%m%d-%H%M%S')}"
 
-    stages = [
-        ("Tools", plan_tools(config, answers, observed)),
-        ("HyDE Desktop Setup", plan_hyde(config, answers, observed, backup)),
-    ]
     if args.dry_run:
         # A dry run cannot observe what has not happened, so it prints the plan
         # for the machine as it is now and says so.
-        stages += [("User shell config", plan_shell(config, answers, observed))]
         wheel = _detect_wheel(observed, ask=False)
-        stages += [
+        stages = [
+            ("Tools", plan_tools(config, answers, observed)),
             ("Racing Wheel", plan_wheel(answers, wheel)),
+            ("HyDE checkout", plan_hyde_checkout(config, answers, observed)),
+            ("User shell config", plan_shell(config, answers, observed)),
             ("Auto-launch", plan_autolaunch(config)),
+            ("HyDE Desktop Setup", plan_hyde(config, backup)),
         ]
         for title, steps in stages:
             print(f"# ── {title} ──")
             print("\n".join(format_plan(steps)))
         return 0
 
-    for title, steps in stages:
-        header(title)
-        execute(steps)
+    header("Tools")
+    execute(plan_tools(config, answers, observed))
+
+    wheel_steps = plan_wheel(answers, observed)
+    if wheel_steps:
+        header("Racing Wheel")
+        execute(wheel_steps)
+        prompts.confirm_replug()
+        if run.wheel_force_feedback_active():
+            success("Wheel bound, force feedback active")
+        else:
+            warn(
+                "No force feedback detected yet. A reboot usually settles a "
+                "fresh DKMS build."
+            )
+            warn("  Check with: cat /sys/class/input/event*/device/capabilities/ff")
+
+    header("HyDE checkout")
+    execute(plan_hyde_checkout(config, answers, observed))
+
+    header("User shell config (zinit + aliases + Starship)")
+    execute(plan_shell(config, answers, observed))
+
+    header("Auto-launch Configuration")
+    execute(plan_autolaunch(config))
+
+    header("HyDE Desktop Setup")
+    info("Everything else is in place. HyDE's installer runs last.")
+    info("It offers to reboot at the end. Answer N to see the Hyprland check first.")
+    execute(plan_hyde(config, backup))
 
     # HyDE has run: now the compositor and the config format it deployed can be
     # compared, which is the check whose failure looks like a black screen.
@@ -339,28 +370,6 @@ def post(args: argparse.Namespace) -> int:
             f"Hyprland {observed.hyprland_version} matches the config format "
             "HyDE deployed"
         )
-
-    header("User shell config (zinit + aliases + Starship)")
-    execute(plan_shell(config, answers, observed))
-
-    observed = _detect_wheel(observed, ask=True)
-    wheel_steps = plan_wheel(
-        replace(answers, setup_wheel=observed.wheel_id != ""), observed
-    )
-    if wheel_steps:
-        execute(wheel_steps)
-        prompts.confirm_replug()
-        if run.wheel_force_feedback_active():
-            success("Wheel bound, force feedback active")
-        else:
-            warn(
-                "No force feedback detected yet. A reboot usually settles a "
-                "fresh DKMS build."
-            )
-            warn("  Check with: cat /sys/class/input/event*/device/capabilities/ff")
-
-    header("Auto-launch Configuration")
-    execute(plan_autolaunch(config))
 
     success("Setup complete. Reboot; Hyprland launches on login.")
     if warning:

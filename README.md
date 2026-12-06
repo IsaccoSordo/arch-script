@@ -117,9 +117,12 @@ bash ~/setup.sh              # deploy the desktop
 bash ~/setup.sh --dry-run    # look first
 ```
 
-HyDE's installer runs in the middle of this and asks its own questions.
+The editor and the wheel are asked about first, then everything installs without stopping.
+HyDE's installer runs last and asks its own questions.
 Say yes when it asks about NVIDIA.
 The defaults are fine for the rest.
+It ends by offering to reboot, which is safe, since everything else is done by then.
+Say no first if you want to see the Hyprland config check.
 
 HyDE tracks `master` on purpose.
 Arch rolls, Hyprland moves, and a pinned desktop config eventually stops matching the compositor underneath it.

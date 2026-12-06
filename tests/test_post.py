@@ -16,7 +16,7 @@ from arch_installer.plan.post import (
     PostAnswers,
     config_format_warning,
     kernel_at_least,
-    plan_hyde,
+    plan_hyde_checkout,
     plan_post,
     plan_shell,
     plan_tools,
@@ -249,10 +249,10 @@ def test_a_second_run_does_not_rebuild_yay() -> None:
 
 def test_a_second_run_does_not_reclone_hyde() -> None:
     answers = PostAnswers()
-    first = [s.trace() for s in plan_hyde(CONFIG, answers, Observed(), BACKUP)]
+    first = [s.trace() for s in plan_hyde_checkout(CONFIG, answers, Observed())]
     second = [
         s.trace()
-        for s in plan_hyde(CONFIG, answers, Observed(has_hyde_checkout=True), BACKUP)
+        for s in plan_hyde_checkout(CONFIG, answers, Observed(has_hyde_checkout=True))
     ]
     assert any(t.startswith("git clone") for t in first)
     assert not any(t.startswith("git clone") for t in second)
@@ -260,6 +260,21 @@ def test_a_second_run_does_not_reclone_hyde() -> None:
     # Before that, a second run silently redeployed a months-old tree.
     assert any("checkout --force" in t for t in second)
     assert any("fetch --tags" in t for t in second)
+
+
+def test_hydes_zsh_files_are_seeded_before_they_are_edited() -> None:
+    """The shell stage runs before HyDE's installer, so on a fresh machine
+    neither file exists. The seed comes from the checkout, never overwrites,
+    and the checkout is fetched before the seed reads it."""
+    steps = plan_post(CONFIG, PostAnswers(), Observed(), BACKUP)
+    traces = [s.trace() for s in steps]
+    seed = next(i for i, t in enumerate(traces) if t.startswith("cp --update=none"))
+    assert "/home/tester/HyDE/Configs/.config/zsh/user.zsh" in traces[seed]
+    assert any(i < seed for i, t in enumerate(traces) if "checkout --force" in t)
+    assert seed < next(i for i, t in enumerate(traces) if "HYDE_ZSH_NO_PLUGINS" in t)
+    assert seed < next(
+        i for i, s in enumerate(steps) if "ZINIT_HOME" in (s.stdin or "")
+    )
 
 
 def test_the_zshrc_block_is_appended_exactly_once() -> None:

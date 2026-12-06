@@ -43,6 +43,8 @@ YAY_BUILD_DIR = "/tmp/yay"  # noqa: S108 - a build tree, removed when the build 
 # disagree is silent, and looks like a black screen with a cursor.
 LUA_FROM = (0, 55)
 HYDE_LUA_ENTRY = ".local/share/hypr/hyde.lua"
+# Where the checkout keeps the zsh files HyDE's installer would deploy.
+HYDE_ZSH_TEMPLATES = "Configs/.config/zsh"
 
 # The marker that makes the .zshrc append idempotent. Someone who has run this
 # twice has this line once.
@@ -191,6 +193,11 @@ def home_of(username: str) -> str:
     return f"/home/{username}"
 
 
+def hyde_checkout(config: Config) -> str:
+    """Where HyDE is cloned. Two stages read it, and they must agree."""
+    return f"{home_of(config.username)}/HyDE"
+
+
 def _write(path: str, content: str, why: str, *, append: bool = False) -> list[Step]:
     """Write, or append to, a file, creating the directory it goes in.
 
@@ -306,26 +313,18 @@ def plan_tools(config: Config, answers: PostAnswers, observed: Observed) -> list
     return steps
 
 
-# ── Stage 2: HyDE ───────────────────────────────────────────────────────────
+# ── Stage 2: the HyDE checkout, without running it ──────────────────────────
 
 
-def plan_hyde(
-    config: Config, answers: PostAnswers, observed: Observed, backup: str
+def plan_hyde_checkout(
+    config: Config, answers: PostAnswers, observed: Observed
 ) -> list[Step]:
-    """Back up ~/.config, put the checkout on the wanted ref, run its installer.
+    """Put the checkout on the wanted ref. Its installer runs last, on its own.
 
-    `backup` is the timestamped destination. It is passed in rather than
-    computed because a plan may not read the clock -- the same reason it may
-    not read a disk.
+    Fetched this early because the shell stage seeds HyDE's zsh files from it.
     """
-    home = home_of(config.username)
-    checkout = f"{home}/HyDE"
-    steps = [
-        Step(
-            argv=["cp", "-r", f"{home}/.config", backup],
-            why=f"Back up {home}/.config to {backup}; HyDE overwrites it wholesale",
-        )
-    ]
+    checkout = hyde_checkout(config)
+    steps: list[Step] = []
     if not observed.has_hyde_checkout:
         # Not --depth 1: a shallow branch clone cannot check out an arbitrary
         # ref afterwards, and HYDE_REF may well be a tag.
@@ -355,22 +354,15 @@ def plan_hyde(
             ],
             why=f"Fast-forward {answers.hyde_ref}; a no-op on a tag or a SHA",
         ),
-        # Run from its own directory: HyDE's installer resolves its assets
-        # relative to where it was started.
-        Step(
-            argv=["./install.sh"],
-            why="Run HyDE's own installer, which asks its own questions",
-            cwd=f"{checkout}/Scripts",
-        ),
     ]
     return steps
 
 
-# ── Stage 3: shell config, after HyDE has laid its files down ───────────────
+# ── Stage 3: shell config, on HyDE's zsh files before HyDE runs ─────────────
 
 
 def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list[Step]:
-    """Wire zinit, the aliases and Starship into the zsh config HyDE deployed.
+    """Wire zinit, the aliases and Starship into HyDE's zsh config.
 
     HyDE sets ZDOTDIR=~/.config/zsh, so zsh sources ~/.config/zsh/.zshrc and
     ignores ~/.zshrc entirely. Both files this touches are HyDE's, and both
@@ -378,9 +370,27 @@ def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list
     and the append happens once.
     """
     home = home_of(config.username)
-    user_zsh = f"{home}/.config/zsh/user.zsh"
-    hyde_zshrc = f"{home}/.config/zsh/.zshrc"
+    zsh_dir = f"{home}/.config/zsh"
+    user_zsh = f"{zsh_dir}/user.zsh"
+    hyde_zshrc = f"{zsh_dir}/.zshrc"
+    templates = f"{hyde_checkout(config)}/{HYDE_ZSH_TEMPLATES}"
     steps = [
+        Step(argv=["mkdir", "-p", zsh_dir], why=f"Create {zsh_dir}"),
+        # This runs before HyDE's installer, so on a fresh machine neither file
+        # exists yet. HyDE's restore list marks both P: copied only when
+        # missing. So the copies seeded here from the same checkout, with the
+        # edits below, are the ones HyDE keeps. --update=none leaves a file
+        # from an earlier run alone, and still exits 0.
+        Step(
+            argv=[
+                "cp",
+                "--update=none",
+                f"{templates}/.zshrc",
+                f"{templates}/user.zsh",
+                f"{zsh_dir}/",
+            ],
+            why="Seed HyDE's .zshrc and user.zsh from the checkout, if missing",
+        ),
         # Uncomment the two overrides HyDE ships pre-commented, so its oh-my-zsh
         # plugins and built-in prompt step out of the way for zinit and
         # Starship.
@@ -395,7 +405,7 @@ def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list
                 user_zsh,
             ],
             why="Turn off HyDE's own plugins and prompt, in favour of zinit",
-        )
+        ),
     ]
 
     if not observed.zshrc_configured:
@@ -518,6 +528,35 @@ def plan_autolaunch(config: Config) -> list[Step]:
     )
 
 
+# ── Stage 6: HyDE's own installer, last ─────────────────────────────────────
+
+
+def plan_hyde(config: Config, backup: str) -> list[Step]:
+    """Back up ~/.config, then run HyDE's installer.
+
+    Last, because it ends by offering to reboot, and a yes there kills this
+    run on the spot. Everything above used to come after it and never ran.
+
+    `backup` is the timestamped destination. It is passed in rather than
+    computed because a plan may not read the clock -- the same reason it may
+    not read a disk.
+    """
+    home = home_of(config.username)
+    return [
+        Step(
+            argv=["cp", "-r", f"{home}/.config", backup],
+            why=f"Back up {home}/.config to {backup}; HyDE overwrites it wholesale",
+        ),
+        # Run from its own directory: HyDE's installer resolves its assets
+        # relative to where it was started.
+        Step(
+            argv=["./install.sh"],
+            why="Run HyDE's own installer, which asks its own questions",
+            cwd=f"{hyde_checkout(config)}/Scripts",
+        ),
+    ]
+
+
 def plan_post(
     config: Config,
     answers: PostAnswers,
@@ -526,14 +565,15 @@ def plan_post(
 ) -> list[Step]:
     """Every stage in order, for a run where nothing needs re-observing.
 
-    The real runner interleaves reads between the stages -- which Hyprland
-    landed cannot be known until HyDE's installer has finished. This is the
+    The real runner interleaves reads between the stages -- whether the wheel
+    took its driver, and which Hyprland HyDE's installer landed. This is the
     whole-layer view, and what `--dry-run` prints.
     """
     return [
         *plan_tools(config, answers, observed),
-        *plan_hyde(config, answers, observed, backup),
-        *plan_shell(config, answers, observed),
         *plan_wheel(answers, observed),
+        *plan_hyde_checkout(config, answers, observed),
+        *plan_shell(config, answers, observed),
         *plan_autolaunch(config),
+        *plan_hyde(config, backup),
     ]
