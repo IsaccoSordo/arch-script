@@ -105,7 +105,7 @@ say editor_command "$(sed -n 's/^export EDITOR=//p' "$zshrc" 2>/dev/null | head 
 
 # The auto-launch is gated on TTY1, so an ssh login does not try to start a
 # compositor.
-say zprofile_tty1 "$(grep -c tty1 "$HOME/.zprofile" 2>/dev/null)"
+say zprofile_tty1 "$(grep -c tty1 "$HOME/.config/zsh/.zprofile" 2>/dev/null)"
 
 say docker_group "$(id -nG {USERNAME} | grep -qw docker && echo yes || echo no)"
 say docker_enabled "$(systemctl is-enabled docker 2>/dev/null)"

@@ -608,6 +608,8 @@ def test_the_autolaunch_is_gated_on_tty1_and_names_hydes_entry_point() -> None:
     all: a black screen with a cursor.
     """
     written = next(s for s in plan_autolaunch(POST_CONFIG) if s.command == "tee")
+    # HyDE sets ZDOTDIR, and a login zsh then reads only $ZDOTDIR/.zprofile.
+    assert written.argv[-1] == "/home/tester/.config/zsh/.zprofile"
     body = written.stdin or ""
     assert "$(tty) = /dev/tty1" in body
     assert (

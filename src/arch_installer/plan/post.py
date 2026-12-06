@@ -520,9 +520,16 @@ def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
 
 
 def plan_autolaunch(config: Config) -> list[Step]:
-    """Start Hyprland on TTY1, and only there."""
+    """Start Hyprland on TTY1, and only there.
+
+    In ZDOTDIR, not ~/.zprofile: HyDE's ~/.zshenv sets ZDOTDIR=~/.config/zsh,
+    and from then on a login zsh reads its .zprofile there and never looks at
+    ~/.zprofile. That also keeps the file inert until HyDE's zsh setup has
+    landed, so a failed HyDE install does not leave TTY1 exec'ing a Hyprland
+    that is not there, which drops straight back to the login prompt.
+    """
     return _write(
-        f"{home_of(config.username)}/.zprofile",
+        f"{home_of(config.username)}/.config/zsh/.zprofile",
         ZPROFILE,
         "Start Hyprland automatically on a TTY1 login, through uwsm",
     )
