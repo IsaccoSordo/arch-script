@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     # With `from __future__ import annotations` these names only ever have to
     # exist for mypy.
     from .config import Config, SecondaryDisk
-    from .plan.post import Observed
 
 MIN_PYTHON = (3, 11)
 # python is not in archiso's releng package list; it arrives as a dependency of
@@ -251,6 +250,7 @@ def post(args: argparse.Namespace) -> int:
     from .config import Config
     from .plan.post import (
         HYDE_LUA_ENTRY,
+        WHEELS,
         ZSHRC_MARKER,
         Observed,
         PostAnswers,
@@ -258,11 +258,13 @@ def post(args: argparse.Namespace) -> int:
         home_of,
         plan_autolaunch,
         plan_hyde,
+        plan_hyde_checkout,
         plan_shell,
         plan_tools,
         plan_wheel,
+        wheel_for,
     )
-    from .prompts import Aborted, header, success, warn
+    from .prompts import Aborted, header, info, success, warn
     from .run import execute, format_plan
 
     username = getpass.getuser()
@@ -278,18 +280,32 @@ def post(args: argparse.Namespace) -> int:
         zshrc_configured=run.contains(hyde_zshrc, ZSHRC_MARKER),
         pam_files=run.pam_files_needing_keyring(PAM_CANDIDATES, PAM_MARKER),
         kernel=run.kernel_release(),
+        # Only a default for the wheel question, never a condition for asking.
+        wheel_id=next((i for i in run.usb_ids() if wheel_for(i) is not None), ""),
     )
+    detected = wheel_for(observed.wheel_id)
 
     hyde_ref = os.environ.get("HYDE_REF", "master")
     try:
         # A dry run answers nothing: its job is to show what a run would do,
         # and a question in the way of that makes it unusable from a script.
         # The defaults are what it shows.
-        answers = (
-            PostAnswers(hyde_ref=hyde_ref)
-            if args.dry_run
-            else PostAnswers(editors=prompts.select_editors(), hyde_ref=hyde_ref)
-        )
+        if args.dry_run:
+            answers = PostAnswers(hyde_ref=hyde_ref, wheel=detected)
+        else:
+            # Every question before anything runs. HyDE's installer goes last
+            # and can end in a reboot, so a question asked after it may never
+            # be asked at all.
+            editors = prompts.select_editors()
+            choice = prompts.select_wheel(
+                [w.name for w in WHEELS],
+                WHEELS.index(detected) + 1 if detected else 0,
+            )
+            answers = PostAnswers(
+                editors=editors,
+                hyde_ref=hyde_ref,
+                wheel=WHEELS[choice - 1] if choice else None,
+            )
     except Aborted as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -298,27 +314,57 @@ def post(args: argparse.Namespace) -> int:
     # so the clock is read here and the answer handed in.
     backup = f"{home}/.config.backup-{time.strftime('%Y%m%d-%H%M%S')}"
 
-    stages = [
-        ("Tools", plan_tools(config, answers, observed)),
-        ("HyDE Desktop Setup", plan_hyde(config, answers, observed, backup)),
-    ]
     if args.dry_run:
         # A dry run cannot observe what has not happened, so it prints the plan
         # for the machine as it is now and says so.
-        stages += [("User shell config", plan_shell(config, answers, observed))]
-        wheel = _detect_wheel(observed, ask=False)
-        stages += [
-            ("Racing Wheel", plan_wheel(answers, wheel)),
+        stages = [
+            ("Tools", plan_tools(config, answers, observed)),
+            ("Racing Wheel", plan_wheel(answers, observed)),
+            ("HyDE checkout", plan_hyde_checkout(config, answers, observed)),
+            ("User shell config", plan_shell(config, answers, observed)),
             ("Auto-launch", plan_autolaunch(config)),
+            ("HyDE Desktop Setup", plan_hyde(config, backup)),
         ]
         for title, steps in stages:
             print(f"# ── {title} ──")
             print("\n".join(format_plan(steps)))
         return 0
 
-    for title, steps in stages:
-        header(title)
-        execute(steps)
+    header("Tools")
+    execute(plan_tools(config, answers, observed))
+
+    wheel_steps = plan_wheel(answers, observed)
+    if wheel_steps:
+        header("Racing Wheel")
+        execute(wheel_steps)
+    if wheel_steps and observed.wheel_id:
+        prompts.confirm_replug()
+        if run.wheel_force_feedback_active():
+            success("Wheel bound, force feedback active")
+        else:
+            warn(
+                "No force feedback detected yet. A reboot usually settles a "
+                "fresh DKMS build."
+            )
+            warn("  Check with: cat /sys/class/input/event*/device/capabilities/ff")
+    elif wheel_steps:
+        # Nothing to replug and nothing to probe. The driver is installed and
+        # claims the wheel whenever it is first connected.
+        info("Plug the wheel in after the reboot; the driver picks it up then.")
+
+    header("HyDE checkout")
+    execute(plan_hyde_checkout(config, answers, observed))
+
+    header("User shell config (zinit + aliases + Starship)")
+    execute(plan_shell(config, answers, observed))
+
+    header("Auto-launch Configuration")
+    execute(plan_autolaunch(config))
+
+    header("HyDE Desktop Setup")
+    info("Everything else is in place. HyDE's installer runs last.")
+    info("It offers to reboot at the end. Answer N to see the Hyprland check first.")
+    execute(plan_hyde(config, backup))
 
     # HyDE has run: now the compositor and the config format it deployed can be
     # compared, which is the check whose failure looks like a black screen.
@@ -340,61 +386,12 @@ def post(args: argparse.Namespace) -> int:
             "HyDE deployed"
         )
 
-    header("User shell config (zinit + aliases + Starship)")
-    execute(plan_shell(config, answers, observed))
-
-    observed = _detect_wheel(observed, ask=True)
-    wheel_steps = plan_wheel(
-        replace(answers, setup_wheel=observed.wheel_id != ""), observed
-    )
-    if wheel_steps:
-        execute(wheel_steps)
-        prompts.confirm_replug()
-        if run.wheel_force_feedback_active():
-            success("Wheel bound, force feedback active")
-        else:
-            warn(
-                "No force feedback detected yet. A reboot usually settles a "
-                "fresh DKMS build."
-            )
-            warn("  Check with: cat /sys/class/input/event*/device/capabilities/ff")
-
-    header("Auto-launch Configuration")
-    execute(plan_autolaunch(config))
-
     success("Setup complete. Reboot; Hyprland launches on login.")
     if warning:
         print("")
         warn(f"BEFORE REBOOTING: {warning}")
         warn("Run: HYDE_REF=master bash ~/setup.sh")
     return 0
-
-
-def _detect_wheel(observed: Observed, *, ask: bool) -> Observed:
-    """Find a racing wheel, and ask about it only if there is one.
-
-    An optional section that prompted with nothing plugged in would block an
-    unattended run forever. The `ask=False` path is for `--dry-run`.
-    """
-    from dataclasses import replace
-
-    from . import prompts, run
-    from .plan.post import wheel_driver_for, wheel_driver_to_install
-
-    for usb_id in run.usb_ids():
-        if wheel_driver_for(usb_id) is None:
-            continue
-        found = replace(observed, wheel_id=usb_id)
-        if not ask:
-            return found
-        driver = wheel_driver_to_install(found)
-        if prompts.confirm_wheel(usb_id, driver):
-            return found
-        prompts.info("Skipped. Re-run any time with: bash ~/setup.sh")
-        return observed
-    if ask:
-        prompts.info("No racing wheel detected, skipping")
-    return observed
 
 
 def main(argv: list[str] | None = None) -> int:

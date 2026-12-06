@@ -10,7 +10,6 @@ independently of the linter.
 from __future__ import annotations
 
 import platform
-import re
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
@@ -210,9 +209,23 @@ def gpu_vendors() -> tuple[str, ...]:
     return tuple(found)
 
 
-def usb_ids() -> list[str]:
-    """Every "vid:pid" on the USB bus, in the order lsusb lists them."""
-    return re.findall(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{4}", capture(["lsusb"]))
+def usb_ids(devices: Path = Path("/sys/bus/usb/devices")) -> list[str]:
+    """Every "vid:pid" on the USB bus, as the kernel reports them.
+
+    From sysfs rather than lsusb: this is read before the post stage has
+    installed anything, and on a fresh system usbutils is not there yet. Asking
+    lsusb crashed setup.sh before its first question.
+    """
+    ids = []
+    for device in sorted(devices.glob("*")):
+        try:
+            vendor = (device / "idVendor").read_text(encoding="ascii").strip()
+            product = (device / "idProduct").read_text(encoding="ascii").strip()
+        except OSError:
+            # Interfaces sit beside devices in that directory and carry no ids.
+            continue
+        ids.append(f"{vendor}:{product}")
+    return ids
 
 
 def kernel_release() -> str:

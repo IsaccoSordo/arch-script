@@ -277,23 +277,29 @@ def test_all_installs_every_editor(answers: list[str]) -> None:
 # ── The wheel ───────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    ("answer", "expected"),
-    [
-        ("y", True),
-        ("Y", True),
-        ("yes", True),
-        ("n", False),
-        ("", False),
-        ("later", False),
-    ],
-)
-def test_the_wheel_question_takes_a_short_yes(
-    answers: list[str], answer: str, expected: bool
+WHEEL_NAMES = ["Logitech G923", "Fanatec CSL"]
+
+
+def test_the_wheel_question_is_asked_with_nothing_plugged_in(
+    answers: list[str],
 ) -> None:
-    """Unlike the wipe confirmations. Nothing here destroys anything."""
-    answers.append(answer)
-    assert prompts.confirm_wheel("046d:c267", "trueforce") is expected
+    """At install time the wheel is usually still on the desk. Enter is none."""
+    answers.append("")
+    assert prompts.select_wheel(WHEEL_NAMES, detected=0) == 0
+    answers.append("2")
+    assert prompts.select_wheel(WHEEL_NAMES, detected=0) == 2
+
+
+def test_a_detected_wheel_is_only_the_default(answers: list[str]) -> None:
+    answers.append("")
+    assert prompts.select_wheel(WHEEL_NAMES, detected=1) == 1
+    answers.append("0")
+    assert prompts.select_wheel(WHEEL_NAMES, detected=1) == 0
+
+
+def test_a_wheel_out_of_range_is_asked_again(answers: list[str]) -> None:
+    answers.extend(["3", "y", "1"])
+    assert prompts.select_wheel(WHEEL_NAMES, detected=0) == 1
 
 
 # ── Passwords ───────────────────────────────────────────────────────────────

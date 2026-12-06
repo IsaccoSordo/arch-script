@@ -27,13 +27,15 @@ from arch_installer.plan import (
     plan_partitions,
     plan_secondary_disks,
 )
-from arch_installer.plan.post import Observed as PostObserved
 from arch_installer.plan.post import (
+    WHEELS,
     PostAnswers,
     plan_autolaunch,
     plan_hyde,
+    plan_hyde_checkout,
     plan_post,
 )
+from arch_installer.plan.post import Observed as PostObserved
 from arch_installer.run import StepFailed, execute, format_plan
 from arch_installer.steps import Step
 
@@ -586,11 +588,27 @@ def test_no_pacman_hook_is_written() -> None:
 
 def test_the_config_is_backed_up_before_hyde_overwrites_it() -> None:
     """HyDE deploys over ~/.config wholesale. The backup is the only way back."""
-    steps = plan_hyde(POST_CONFIG, PostAnswers(), PostObserved(), BACKUP)
+    steps = plan_hyde(POST_CONFIG, BACKUP)
     traces = [s.trace() for s in steps]
     backup = next(i for i, t in enumerate(traces) if t.startswith("cp -r"))
     install = next(i for i, s in enumerate(steps) if s.argv[0] == "./install.sh")
     assert backup < install
+
+
+def test_hydes_installer_is_the_last_step() -> None:
+    """It ends by offering to reboot, and a yes kills the run on the spot.
+
+    The shell config, the wheel and the auto-launch used to come after it, and
+    on a real machine none of them ran.
+    """
+    steps = plan_post(
+        POST_CONFIG,
+        PostAnswers(wheel=WHEELS[0]),
+        PostObserved(wheel_id="046d:c267", kernel="6.1.0"),
+        BACKUP,
+    )
+    installers = [i for i, s in enumerate(steps) if s.argv == ["./install.sh"]]
+    assert installers == [len(steps) - 1]
 
 
 def test_hyde_tracks_master_and_stays_overridable() -> None:
@@ -601,8 +619,8 @@ def test_hyde_tracks_master_and_stays_overridable() -> None:
     only Lua. Pinning stays possible for when reproducibility matters more.
     """
     assert PostAnswers().hyde_ref == "master"
-    pinned = plan_hyde(
-        POST_CONFIG, PostAnswers(hyde_ref="v26.7.4"), PostObserved(), BACKUP
+    pinned = plan_hyde_checkout(
+        POST_CONFIG, PostAnswers(hyde_ref="v26.7.4"), PostObserved()
     )
     assert any("checkout --force v26.7.4" in s.trace() for s in pinned)
 
@@ -615,6 +633,8 @@ def test_the_autolaunch_is_gated_on_tty1_and_names_hydes_entry_point() -> None:
     all: a black screen with a cursor.
     """
     written = next(s for s in plan_autolaunch(POST_CONFIG) if s.command == "tee")
+    # HyDE sets ZDOTDIR, and a login zsh then reads only $ZDOTDIR/.zprofile.
+    assert written.argv[-1] == "/home/tester/.config/zsh/.zprofile"
     body = written.stdin or ""
     assert "$(tty) = /dev/tty1" in body
     assert (
@@ -626,7 +646,7 @@ def test_nothing_in_the_post_plan_carries_an_empty_argument() -> None:
     """The same property as for the install plan, on the layer that runs later."""
     steps = plan_post(
         POST_CONFIG,
-        PostAnswers(editors=("zed",), setup_wheel=True),
+        PostAnswers(editors=("zed",), wheel=WHEELS[0]),
         PostObserved(wheel_id="046d:c267", kernel="6.1.0", pam_files=("/etc/pam.d/x",)),
         BACKUP,
     )

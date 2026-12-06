@@ -43,6 +43,8 @@ YAY_BUILD_DIR = "/tmp/yay"  # noqa: S108 - a build tree, removed when the build 
 # disagree is silent, and looks like a black screen with a cursor.
 LUA_FROM = (0, 55)
 HYDE_LUA_ENTRY = ".local/share/hypr/hyde.lua"
+# Where the checkout keeps the zsh files HyDE's installer would deploy.
+HYDE_ZSH_TEMPLATES = "Configs/.config/zsh"
 
 # The marker that makes the .zshrc append idempotent. Someone who has run this
 # twice has this line once.
@@ -105,6 +107,35 @@ WHEEL_BY_VENDOR: dict[str, str] = {
 
 USB_ID = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
 
+
+@dataclass(frozen=True)
+class Wheel:
+    """One line of the wheel menu: a family that shares a driver."""
+
+    name: str
+    # A driver token, as the tables above give it.
+    driver: str
+    # Set where the token alone is ambiguous: "in-tree" is both the Logitech
+    # G920 and the older Thrustmasters. Also how Oversteer, which configures
+    # Logitech wheels only, knows whether to come along.
+    vendor: str = ""
+
+
+# What the wheel question offers. Asked whether or not anything is plugged in:
+# at install time the wheel usually is not, and the driver does not need it to
+# be. A wheel that is plugged in only picks the default.
+WHEELS: tuple[Wheel, ...] = (
+    Wheel("Logitech G923 (PlayStation and Xbox)", "trueforce", "046d"),
+    Wheel("Logitech G29, G27, G25, DFGT, MOMO, Driving Force", "new-lg4ff", "046d"),
+    Wheel("Logitech G920, G Pro", "in-tree", "046d"),
+    Wheel("Thrustmaster T248, T300RS, TX, TS-XV", "tmff2", "044f"),
+    Wheel("Thrustmaster TMX", "tminit", "044f"),
+    Wheel("Thrustmaster, older models", "in-tree", "044f"),
+    Wheel("Fanatec CSL, DD, ClubSport, Podium", "fanatecff"),
+    Wheel("Simagic Alpha, EVO", "simagic"),
+    Wheel("Moza, Cammus, Asetek, PXN, Simucube, VRS, FFBeast, OpenFFBoard", "pidff"),
+)
+
 # hid-universal-pidff landed in-tree in 6.15; below that the DKMS build is
 # what a PID-compliant wheel needs.
 PIDFF_IN_TREE_FROM = (6, 15)
@@ -118,8 +149,8 @@ class PostAnswers:
     # EDITOR ends up pointing at.
     editors: tuple[str, ...] = (EDITORS[0].package,)
     hyde_ref: str = DEFAULT_HYDE_REF
-    # Whether to set a detected wheel up. Asked only when one is plugged in.
-    setup_wheel: bool = False
+    # The wheel to set up, from WHEELS. None is no wheel, and the default.
+    wheel: Wheel | None = None
 
 
 @dataclass(frozen=True)
@@ -141,7 +172,7 @@ class Observed:
     # entry point came with it.
     hyprland_version: str = ""
     has_hyde_lua: bool = False
-    # Before the wheel section: what is plugged in, and what kernel is running.
+    # Before the questions: what is plugged in, and what kernel is running.
     wheel_id: str = ""
     kernel: str = ""
 
@@ -159,6 +190,17 @@ def wheel_driver_for(usb_id: str) -> str | None:
     if lowered in WHEEL_EXACT:
         return WHEEL_EXACT[lowered]
     return WHEEL_BY_VENDOR.get(lowered.split(":")[0])
+
+
+def wheel_for(usb_id: str) -> Wheel | None:
+    """The menu entry a plugged-in "vid:pid" belongs to, or None."""
+    driver = wheel_driver_for(usb_id)
+    if driver is None:
+        return None
+    vendor = usb_id.lower().split(":")[0]
+    return next(
+        (w for w in WHEELS if w.driver == driver and w.vendor in ("", vendor)), None
+    )
 
 
 def kernel_at_least(version: str, major: int, minor: int) -> bool:
@@ -189,6 +231,11 @@ def home_of(username: str) -> str:
     directory of that name in the working directory.
     """
     return f"/home/{username}"
+
+
+def hyde_checkout(config: Config) -> str:
+    """Where HyDE is cloned. Two stages read it, and they must agree."""
+    return f"{home_of(config.username)}/HyDE"
 
 
 def _write(path: str, content: str, why: str, *, append: bool = False) -> list[Step]:
@@ -306,26 +353,18 @@ def plan_tools(config: Config, answers: PostAnswers, observed: Observed) -> list
     return steps
 
 
-# ── Stage 2: HyDE ───────────────────────────────────────────────────────────
+# ── Stage 2: the HyDE checkout, without running it ──────────────────────────
 
 
-def plan_hyde(
-    config: Config, answers: PostAnswers, observed: Observed, backup: str
+def plan_hyde_checkout(
+    config: Config, answers: PostAnswers, observed: Observed
 ) -> list[Step]:
-    """Back up ~/.config, put the checkout on the wanted ref, run its installer.
+    """Put the checkout on the wanted ref. Its installer runs last, on its own.
 
-    `backup` is the timestamped destination. It is passed in rather than
-    computed because a plan may not read the clock -- the same reason it may
-    not read a disk.
+    Fetched this early because the shell stage seeds HyDE's zsh files from it.
     """
-    home = home_of(config.username)
-    checkout = f"{home}/HyDE"
-    steps = [
-        Step(
-            argv=["cp", "-r", f"{home}/.config", backup],
-            why=f"Back up {home}/.config to {backup}; HyDE overwrites it wholesale",
-        )
-    ]
+    checkout = hyde_checkout(config)
+    steps: list[Step] = []
     if not observed.has_hyde_checkout:
         # Not --depth 1: a shallow branch clone cannot check out an arbitrary
         # ref afterwards, and HYDE_REF may well be a tag.
@@ -355,22 +394,15 @@ def plan_hyde(
             ],
             why=f"Fast-forward {answers.hyde_ref}; a no-op on a tag or a SHA",
         ),
-        # Run from its own directory: HyDE's installer resolves its assets
-        # relative to where it was started.
-        Step(
-            argv=["./install.sh"],
-            why="Run HyDE's own installer, which asks its own questions",
-            cwd=f"{checkout}/Scripts",
-        ),
     ]
     return steps
 
 
-# ── Stage 3: shell config, after HyDE has laid its files down ───────────────
+# ── Stage 3: shell config, on HyDE's zsh files before HyDE runs ─────────────
 
 
 def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list[Step]:
-    """Wire zinit, the aliases and Starship into the zsh config HyDE deployed.
+    """Wire zinit, the aliases and Starship into HyDE's zsh config.
 
     HyDE sets ZDOTDIR=~/.config/zsh, so zsh sources ~/.config/zsh/.zshrc and
     ignores ~/.zshrc entirely. Both files this touches are HyDE's, and both
@@ -378,9 +410,27 @@ def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list
     and the append happens once.
     """
     home = home_of(config.username)
-    user_zsh = f"{home}/.config/zsh/user.zsh"
-    hyde_zshrc = f"{home}/.config/zsh/.zshrc"
+    zsh_dir = f"{home}/.config/zsh"
+    user_zsh = f"{zsh_dir}/user.zsh"
+    hyde_zshrc = f"{zsh_dir}/.zshrc"
+    templates = f"{hyde_checkout(config)}/{HYDE_ZSH_TEMPLATES}"
     steps = [
+        Step(argv=["mkdir", "-p", zsh_dir], why=f"Create {zsh_dir}"),
+        # This runs before HyDE's installer, so on a fresh machine neither file
+        # exists yet. HyDE's restore list marks both P: copied only when
+        # missing. So the copies seeded here from the same checkout, with the
+        # edits below, are the ones HyDE keeps. --update=none leaves a file
+        # from an earlier run alone, and still exits 0.
+        Step(
+            argv=[
+                "cp",
+                "--update=none",
+                f"{templates}/.zshrc",
+                f"{templates}/user.zsh",
+                f"{zsh_dir}/",
+            ],
+            why="Seed HyDE's .zshrc and user.zsh from the checkout, if missing",
+        ),
         # Uncomment the two overrides HyDE ships pre-commented, so its oh-my-zsh
         # plugins and built-in prompt step out of the way for zinit and
         # Starship.
@@ -395,7 +445,7 @@ def plan_shell(config: Config, answers: PostAnswers, observed: Observed) -> list
                 user_zsh,
             ],
             why="Turn off HyDE's own plugins and prompt, in favour of zinit",
-        )
+        ),
     ]
 
     if not observed.zshrc_configured:
@@ -447,32 +497,32 @@ def config_format_warning(answers: PostAnswers, observed: Observed) -> str:
 # ── Stage 4: the wheel, and stage 5: auto-launch ────────────────────────────
 
 
-def wheel_driver_to_install(observed: Observed) -> str | None:
-    """The driver token for the plugged-in wheel, or None if none is needed.
+def wheel_driver_to_install(wheel: Wheel | None, kernel: str) -> str | None:
+    """The driver token for the chosen wheel, or None if none is needed.
 
     None covers three cases that all mean "install nothing": no wheel, a wheel
     the kernel already drives, and a PID-compliant wheel on 6.15 or later,
     where hid-universal-pidff is in-tree.
     """
-    driver = wheel_driver_for(observed.wheel_id)
-    if driver is None or driver == "in-tree":
+    if wheel is None or wheel.driver == "in-tree":
         return None
-    if driver == "pidff" and kernel_at_least(observed.kernel, *PIDFF_IN_TREE_FROM):
+    driver = wheel.driver
+    if driver == "pidff" and kernel_at_least(kernel, *PIDFF_IN_TREE_FROM):
         return None
     return driver
 
 
 def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
-    """Install force feedback for a detected wheel, if the user asked for it.
+    """Install force feedback for the wheel the user picked, if any.
 
-    Silent and empty when nothing is plugged in: an optional section that
-    prompted anyway would block an unattended run forever.
+    Whether one is plugged in does not matter here: a DKMS module builds
+    without the device, and claims it the next time it is connected.
     """
-    if not answers.setup_wheel or not observed.wheel_id:
+    if answers.wheel is None:
         return []
 
     steps: list[Step] = []
-    driver = wheel_driver_to_install(observed)
+    driver = wheel_driver_to_install(answers.wheel, observed.kernel)
     if driver == "tminit":
         # Nobody has packaged this one. The plan says so and installs nothing,
         # rather than pretending.
@@ -499,7 +549,7 @@ def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
         )
     )
     # Oversteer configures Logitech wheels specifically.
-    if observed.wheel_id.lower().startswith("046d:"):
+    if answers.wheel.vendor == "046d":
         steps.append(
             Step(
                 argv=["yay", "-S", "--noconfirm", "--needed", *AUR["oversteer"]],
@@ -510,12 +560,48 @@ def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
 
 
 def plan_autolaunch(config: Config) -> list[Step]:
-    """Start Hyprland on TTY1, and only there."""
+    """Start Hyprland on TTY1, and only there.
+
+    In ZDOTDIR, not ~/.zprofile: HyDE's ~/.zshenv sets ZDOTDIR=~/.config/zsh,
+    and from then on a login zsh reads its .zprofile there and never looks at
+    ~/.zprofile. That also keeps the file inert until HyDE's zsh setup has
+    landed, so a failed HyDE install does not leave TTY1 exec'ing a Hyprland
+    that is not there, which drops straight back to the login prompt.
+    """
     return _write(
-        f"{home_of(config.username)}/.zprofile",
+        f"{home_of(config.username)}/.config/zsh/.zprofile",
         ZPROFILE,
         "Start Hyprland automatically on a TTY1 login, through uwsm",
     )
+
+
+# ── Stage 6: HyDE's own installer, last ─────────────────────────────────────
+
+
+def plan_hyde(config: Config, backup: str) -> list[Step]:
+    """Back up ~/.config, then run HyDE's installer.
+
+    Last, because it ends by offering to reboot, and a yes there kills this
+    run on the spot. Everything above used to come after it and never ran.
+
+    `backup` is the timestamped destination. It is passed in rather than
+    computed because a plan may not read the clock -- the same reason it may
+    not read a disk.
+    """
+    home = home_of(config.username)
+    return [
+        Step(
+            argv=["cp", "-r", f"{home}/.config", backup],
+            why=f"Back up {home}/.config to {backup}; HyDE overwrites it wholesale",
+        ),
+        # Run from its own directory: HyDE's installer resolves its assets
+        # relative to where it was started.
+        Step(
+            argv=["./install.sh"],
+            why="Run HyDE's own installer, which asks its own questions",
+            cwd=f"{hyde_checkout(config)}/Scripts",
+        ),
+    ]
 
 
 def plan_post(
@@ -526,14 +612,15 @@ def plan_post(
 ) -> list[Step]:
     """Every stage in order, for a run where nothing needs re-observing.
 
-    The real runner interleaves reads between the stages -- which Hyprland
-    landed cannot be known until HyDE's installer has finished. This is the
+    The real runner interleaves reads between the stages -- whether the wheel
+    took its driver, and which Hyprland HyDE's installer landed. This is the
     whole-layer view, and what `--dry-run` prints.
     """
     return [
         *plan_tools(config, answers, observed),
-        *plan_hyde(config, answers, observed, backup),
-        *plan_shell(config, answers, observed),
         *plan_wheel(answers, observed),
+        *plan_hyde_checkout(config, answers, observed),
+        *plan_shell(config, answers, observed),
         *plan_autolaunch(config),
+        *plan_hyde(config, backup),
     ]

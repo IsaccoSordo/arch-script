@@ -567,22 +567,29 @@ def select_editors() -> tuple[str, ...]:
     return tuple(seen)
 
 
-def confirm_wheel(usb_id: str, driver: str | None) -> bool:
-    """Ask whether to set up a detected racing wheel.
+def select_wheel(names: list[str], detected: int) -> int:
+    """Pick a racing wheel, or none. Returns a 1-based index, 0 for none.
 
-    Only ever called when one is plugged in. An optional section that prompted
-    with nothing attached would block an unattended run forever, which is why
-    the caller checks first rather than this saying "none found".
+    Asked whether or not one is plugged in, because usually none is: the wheel
+    lives on a desk the machine has not been carried to yet. `detected` is the
+    1-based index of a wheel found on the bus, or 0, and only sets the default.
     """
     header("Racing Wheel (optional)")
-    success(f"Racing wheel detected: {usb_id} -> {driver or 'in-tree'}")
-    if driver is None:
-        info("This wheel is supported by the kernel already. No driver to install.")
+    if detected:
+        success(f"Detected: {names[detected - 1]}")
+    print(f"    {CYAN}[0]{RESET} No wheel")
+    for index, name in enumerate(names, start=1):
+        print(f"    {CYAN}[{index}]{RESET} {name}")
+    print("")
     info(
         "Installs the force feedback driver where one is needed, plus jstest "
-        "and evtest."
+        "and evtest. The wheel does not need to be plugged in."
     )
-    return ask("  Set up the wheel now? [y/N]: ").lower() in ("y", "yes")
+    while True:
+        answer = ask(f"  Wheel [{detected}]: ", str(detected))
+        if answer.isdigit() and 0 <= int(answer) <= len(names):
+            return int(answer)
+        warn(f"Enter a number between 0 and {len(names)}")
 
 
 def confirm_replug() -> None:
