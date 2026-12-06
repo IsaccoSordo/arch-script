@@ -129,7 +129,15 @@ Every other test checks what the installer would do, which cannot catch a wrong 
 
 `pytest -m desktop` covers the layer after the reboot, and is excluded from `pytest -m qemu` as well as from the default run, because it takes ten minutes rather than three.
 It installs a machine, boots it, and runs `bash ~/setup.sh` on it exactly as the closing message tells a person to, against the real AUR and the real HyDE.
-Two pieces of scaffolding go on the target first: passwordless sudo, since an unattended install sets no password and every step in that layer uses sudo, and answers on stdin, which is a person holding down Enter.
+Four pieces of scaffolding go on the target first.
+Passwordless sudo, since an unattended install sets no password and every step in that layer uses sudo.
+A script that runs `setup.sh` in a pseudo-terminal and answers what it prints: Enter to everything, except yes when HyDE's installer offers to reboot.
+A polkit rule that lets the account reboot from a service, which a person at the console can already do.
+And lingering for the account, so it has the user manager and `/run/user/<uid>` a console login brings, without which HyDE's theme step fails.
+
+The yes is deliberate.
+On real hardware it rebooted the machine in the middle of `setup.sh`, and every step after HyDE was lost.
+So the machine reboots partway through the test as well, and the report comes from the boot after it.
 
 It found both of the bugs that made it worth writing.
 `~/setup.sh` failed on the first run of every fresh machine, because `tee` does not create `~/.config/environment.d`.

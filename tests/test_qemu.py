@@ -118,6 +118,9 @@ OVMF_CANDIDATES = (
 DONE = "ARCH-INSTALLER-DONE"
 INSTALLED = "ARCH-INSTALLER-EXIT 0"
 
+# What the kernel prints on its way down when the guest asked for a reboot.
+REBOOTED = "reboot: Restarting system"
+
 # And what the installed system says about itself, on its own first boot.
 REPORT_DONE = "VERIFY-DONE"
 # Unanchored at the front, which costs nothing now that the report has a serial
@@ -167,6 +170,10 @@ class Case:
     cpus: str = "2"
     headroom: int = DISK_HEADROOM
     boot_until: str = REPORT_DONE
+    # How many times the installed disk may be started to reach `boot_until`.
+    # A guest that reboots ends QEMU, because of -no-reboot, so a case whose
+    # machine reboots itself partway needs the next boot to carry on.
+    boots: int = 1
     boot_timeout: int = BOOT_TIMEOUT
     boot_stall: int | None = None
 
@@ -803,19 +810,27 @@ def perform(case: Case, tmp_path: Path) -> Ran:
     # in the place that firmware looks, on a filesystem it can read, gets this
     # far -- and the report only arrives if systemd reached multi-user on the
     # installed system.
-    booted = run_vm(
-        *firmware_args(case, work),
-        *attached,
-        "-boot",
-        "c",
-        log=work / "boot.log",
-        report=work / "boot-report.log",
-        until=case.boot_until,
-        timeout=case.boot_timeout,
-        memory=case.memory,
-        cpus=case.cpus,
-        stall=case.boot_stall,
-    )
+    booted = ""
+    for boot in range(1, case.boots + 1):
+        name = "boot" if boot == 1 else f"boot-{boot}"
+        this = run_vm(
+            *firmware_args(case, work),
+            *attached,
+            "-boot",
+            "c",
+            log=work / f"{name}.log",
+            report=work / f"{name}-report.log",
+            until=case.boot_until,
+            timeout=case.boot_timeout,
+            memory=case.memory,
+            cpus=case.cpus,
+            stall=case.boot_stall,
+        )
+        booted += this
+        # Only a machine that asked for a reboot gets another boot. One that
+        # timed out or stalled would only do it again.
+        if case.boot_until in this or REBOOTED not in this:
+            break
     return Ran(install=install, booted=booted, work=work)
 
 
