@@ -225,16 +225,16 @@ def select_disk(disks: list[Disk], live: str) -> tuple[str, str]:
     )
 
     print("")
-    label = ask(
-        f"  Label/name for root partition [{DEFAULT_ROOT_LABEL}]: ",
-        DEFAULT_ROOT_LABEL,
-    )
-    if not LABEL.match(label):
-        warn(
-            f"Invalid label, keeping default '{DEFAULT_ROOT_LABEL}' "
-            "(max 16 chars: a-z, 0-9, _, -)"
+    # Asked again rather than replaced with the default: someone who typed
+    # "Vault 101" wanted a name, and a silent "arch" is not the one they chose.
+    while True:
+        label = ask(
+            f"  Label/name for root partition [{DEFAULT_ROOT_LABEL}]: ",
+            DEFAULT_ROOT_LABEL,
         )
-        label = DEFAULT_ROOT_LABEL
+        if LABEL.match(label):
+            break
+        warn("Invalid label (max 16 chars: a-z, A-Z, 0-9, _, -)")
     success(f"Root label: {label}")
     return chosen.name, label
 

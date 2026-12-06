@@ -111,14 +111,16 @@ def test_an_empty_answer_takes_the_default_disk(answers: list[str]) -> None:
     assert (disk, label) == ("/dev/nvme9n9", "arch")
 
 
-@pytest.mark.parametrize("label", ["my disk", "a" * 17, "why/not", ""])
-def test_an_unusable_root_label_falls_back_to_the_default(
-    answers: list[str], label: str
-) -> None:
-    """A label with a slash or a space in it is a filesystem that never mounts."""
-    answers.extend(["1", label])
+@pytest.mark.parametrize("label", ["Vault 101", "a" * 17, "why/not"])
+def test_an_unusable_root_label_is_asked_again(answers: list[str], label: str) -> None:
+    """A label with a slash or a space in it is a filesystem that never mounts.
+
+    Asked again, not swapped for the default: the person wanted a name, and
+    finding "arch" on the disk after the install is not the one they typed.
+    """
+    answers.extend(["1", label, "Vault101"])
     _, chosen = prompts.select_disk(DISKS, live="")
-    assert chosen == "arch"
+    assert chosen == "Vault101"
 
 
 # ── Identity ────────────────────────────────────────────────────────────────
