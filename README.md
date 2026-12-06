@@ -25,6 +25,8 @@ After that there is no undo and no partial state worth keeping.
 From the Arch live environment, as root:
 
 ```bash
+pacman-key --init
+pacman-key --populate archlinux
 pacman -Sy --noconfirm git
 git clone https://github.com/IsaccoSordo/arch-script
 cd arch-script
