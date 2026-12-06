@@ -27,14 +27,15 @@ from arch_installer.plan import (
     plan_partitions,
     plan_secondary_disks,
 )
-from arch_installer.plan.post import Observed as PostObserved
 from arch_installer.plan.post import (
+    WHEELS,
     PostAnswers,
     plan_autolaunch,
     plan_hyde,
     plan_hyde_checkout,
     plan_post,
 )
+from arch_installer.plan.post import Observed as PostObserved
 from arch_installer.run import StepFailed, execute, format_plan
 from arch_installer.steps import Step
 
@@ -578,7 +579,7 @@ def test_hydes_installer_is_the_last_step() -> None:
     """
     steps = plan_post(
         POST_CONFIG,
-        PostAnswers(setup_wheel=True),
+        PostAnswers(wheel=WHEELS[0]),
         PostObserved(wheel_id="046d:c267", kernel="6.1.0"),
         BACKUP,
     )
@@ -621,7 +622,7 @@ def test_nothing_in_the_post_plan_carries_an_empty_argument() -> None:
     """The same property as for the install plan, on the layer that runs later."""
     steps = plan_post(
         POST_CONFIG,
-        PostAnswers(editors=("zed",), setup_wheel=True),
+        PostAnswers(editors=("zed",), wheel=WHEELS[0]),
         PostObserved(wheel_id="046d:c267", kernel="6.1.0", pam_files=("/etc/pam.d/x",)),
         BACKUP,
     )

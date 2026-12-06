@@ -12,6 +12,7 @@ import pytest
 from arch_installer.config import Config
 from arch_installer.packages import EDITORS, WHEEL_DRIVERS
 from arch_installer.plan.post import (
+    WHEELS,
     Observed,
     PostAnswers,
     config_format_warning,
@@ -24,6 +25,7 @@ from arch_installer.plan.post import (
     wants_lua_config,
     wheel_driver_for,
     wheel_driver_to_install,
+    wheel_for,
 )
 
 CONFIG = Config(disk="/dev/nvme9n9", efi=True, username="tester")
@@ -95,13 +97,11 @@ def test_older_kernels_need_the_dkms_build(version: str) -> None:
 
 def test_a_pid_wheel_on_a_new_kernel_installs_nothing() -> None:
     """hid-universal-pidff is already there; a DKMS build would fight it."""
-    observed = Observed(wheel_id="346e:0002", kernel="6.16.2-arch1")
-    assert wheel_driver_to_install(observed) is None
+    assert wheel_driver_to_install(wheel_for("346e:0002"), "6.16.2-arch1") is None
 
 
 def test_a_pid_wheel_on_an_old_kernel_gets_the_dkms_build() -> None:
-    observed = Observed(wheel_id="346e:0002", kernel="6.14.9-arch1")
-    assert wheel_driver_to_install(observed) == "pidff"
+    assert wheel_driver_to_install(wheel_for("346e:0002"), "6.14.9-arch1") == "pidff"
 
 
 def test_every_driver_token_has_a_package() -> None:
@@ -124,35 +124,63 @@ def test_every_driver_token_has_a_package() -> None:
     assert tokens <= set(WHEEL_DRIVERS)
 
 
-def test_nothing_is_planned_when_no_wheel_is_plugged_in() -> None:
-    """An optional section that prompted anyway would hang an unattended run."""
-    assert plan_wheel(PostAnswers(setup_wheel=True), Observed()) == []
+def test_every_wheel_in_the_menu_has_a_driver() -> None:
+    """A menu entry whose token has no package installs nothing, silently."""
+    for wheel in WHEELS:
+        assert wheel.driver in {*WHEEL_DRIVERS, "in-tree", "tminit"}, wheel.name
 
 
-def test_nothing_is_planned_when_the_user_says_no() -> None:
+@pytest.mark.parametrize(
+    ("usb_id", "name"),
+    [
+        ("046d:c267", "Logitech G923 (PlayStation and Xbox)"),
+        ("046d:c262", "Logitech G920, G Pro"),
+        ("044f:b65d", "Thrustmaster, older models"),
+        ("0483:a355", "Moza, Cammus, Asetek, PXN, Simucube, VRS, FFBeast, OpenFFBoard"),
+        ("046d:c084", None),
+    ],
+)
+def test_a_plugged_in_wheel_finds_its_menu_entry(usb_id: str, name: str | None) -> None:
+    """Detection only sets the default, but it has to set the right one.
+
+    "in-tree" is two entries, told apart by vendor. The last id is a Logitech
+    mouse, which shares the vendor and is not a wheel.
+    """
+    found = wheel_for(usb_id)
+    assert (found.name if found else None) == name
+
+
+def test_a_wheel_is_set_up_with_nothing_plugged_in() -> None:
+    """The usual case. The DKMS module builds without the device."""
+    traces = [s.trace() for s in plan_wheel(PostAnswers(wheel=WHEELS[0]), Observed())]
+    assert "yay -S --noconfirm --needed logi-wheel-gui" in traces
+
+
+def test_nothing_is_planned_when_the_user_says_no_wheel() -> None:
     observed = Observed(wheel_id="046d:c267", kernel="6.16.2")
-    assert plan_wheel(PostAnswers(setup_wheel=False), observed) == []
+    assert plan_wheel(PostAnswers(wheel=None), observed) == []
 
 
 def test_a_logitech_wheel_also_gets_oversteer() -> None:
-    observed = Observed(wheel_id="046d:c267", kernel="6.16.2")
-    traces = [s.trace() for s in plan_wheel(PostAnswers(setup_wheel=True), observed)]
+    observed = Observed(kernel="6.16.2")
+    answers = PostAnswers(wheel=wheel_for("046d:c267"))
+    traces = [s.trace() for s in plan_wheel(answers, observed)]
     assert "yay -S --noconfirm --needed logi-wheel-gui" in traces
     assert "yay -S --noconfirm --needed oversteer" in traces
     assert any("joyutils" in t for t in traces)
 
 
 def test_a_non_logitech_wheel_does_not() -> None:
-    observed = Observed(wheel_id="0eb7:0020", kernel="6.16.2")
-    traces = [s.trace() for s in plan_wheel(PostAnswers(setup_wheel=True), observed)]
+    answers = PostAnswers(wheel=wheel_for("0eb7:0020"))
+    traces = [s.trace() for s in plan_wheel(answers, Observed(kernel="6.16.2"))]
     assert not any("oversteer" in t for t in traces)
     assert "yay -S --noconfirm --needed hid-fanatecff-dkms" in traces
 
 
 def test_the_unpackaged_driver_installs_nothing_and_says_so() -> None:
     """The Thrustmaster TMX driver is not in the AUR. Pretending is worse."""
-    observed = Observed(wheel_id="044f:b67f", kernel="6.16.2")
-    traces = [s.trace() for s in plan_wheel(PostAnswers(setup_wheel=True), observed)]
+    answers = PostAnswers(wheel=wheel_for("044f:b67f"))
+    traces = [s.trace() for s in plan_wheel(answers, Observed(kernel="6.16.2"))]
     assert not any(t.startswith("yay ") for t in traces)
     # The test tools still land: they are what someone debugs the wheel with.
     assert any("evtest" in t for t in traces)

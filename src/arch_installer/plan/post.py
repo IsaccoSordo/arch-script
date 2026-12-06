@@ -107,6 +107,35 @@ WHEEL_BY_VENDOR: dict[str, str] = {
 
 USB_ID = re.compile(r"^[0-9a-f]{4}:[0-9a-f]{4}$")
 
+
+@dataclass(frozen=True)
+class Wheel:
+    """One line of the wheel menu: a family that shares a driver."""
+
+    name: str
+    # A driver token, as the tables above give it.
+    driver: str
+    # Set where the token alone is ambiguous: "in-tree" is both the Logitech
+    # G920 and the older Thrustmasters. Also how Oversteer, which configures
+    # Logitech wheels only, knows whether to come along.
+    vendor: str = ""
+
+
+# What the wheel question offers. Asked whether or not anything is plugged in:
+# at install time the wheel usually is not, and the driver does not need it to
+# be. A wheel that is plugged in only picks the default.
+WHEELS: tuple[Wheel, ...] = (
+    Wheel("Logitech G923 (PlayStation and Xbox)", "trueforce", "046d"),
+    Wheel("Logitech G29, G27, G25, DFGT, MOMO, Driving Force", "new-lg4ff", "046d"),
+    Wheel("Logitech G920, G Pro", "in-tree", "046d"),
+    Wheel("Thrustmaster T248, T300RS, TX, TS-XV", "tmff2", "044f"),
+    Wheel("Thrustmaster TMX", "tminit", "044f"),
+    Wheel("Thrustmaster, older models", "in-tree", "044f"),
+    Wheel("Fanatec CSL, DD, ClubSport, Podium", "fanatecff"),
+    Wheel("Simagic Alpha, EVO", "simagic"),
+    Wheel("Moza, Cammus, Asetek, PXN, Simucube, VRS, FFBeast, OpenFFBoard", "pidff"),
+)
+
 # hid-universal-pidff landed in-tree in 6.15; below that the DKMS build is
 # what a PID-compliant wheel needs.
 PIDFF_IN_TREE_FROM = (6, 15)
@@ -120,8 +149,8 @@ class PostAnswers:
     # EDITOR ends up pointing at.
     editors: tuple[str, ...] = (EDITORS[0].package,)
     hyde_ref: str = DEFAULT_HYDE_REF
-    # Whether to set a detected wheel up. Asked only when one is plugged in.
-    setup_wheel: bool = False
+    # The wheel to set up, from WHEELS. None is no wheel, and the default.
+    wheel: Wheel | None = None
 
 
 @dataclass(frozen=True)
@@ -143,7 +172,7 @@ class Observed:
     # entry point came with it.
     hyprland_version: str = ""
     has_hyde_lua: bool = False
-    # Before the wheel section: what is plugged in, and what kernel is running.
+    # Before the questions: what is plugged in, and what kernel is running.
     wheel_id: str = ""
     kernel: str = ""
 
@@ -161,6 +190,17 @@ def wheel_driver_for(usb_id: str) -> str | None:
     if lowered in WHEEL_EXACT:
         return WHEEL_EXACT[lowered]
     return WHEEL_BY_VENDOR.get(lowered.split(":")[0])
+
+
+def wheel_for(usb_id: str) -> Wheel | None:
+    """The menu entry a plugged-in "vid:pid" belongs to, or None."""
+    driver = wheel_driver_for(usb_id)
+    if driver is None:
+        return None
+    vendor = usb_id.lower().split(":")[0]
+    return next(
+        (w for w in WHEELS if w.driver == driver and w.vendor in ("", vendor)), None
+    )
 
 
 def kernel_at_least(version: str, major: int, minor: int) -> bool:
@@ -457,32 +497,32 @@ def config_format_warning(answers: PostAnswers, observed: Observed) -> str:
 # ── Stage 4: the wheel, and stage 5: auto-launch ────────────────────────────
 
 
-def wheel_driver_to_install(observed: Observed) -> str | None:
-    """The driver token for the plugged-in wheel, or None if none is needed.
+def wheel_driver_to_install(wheel: Wheel | None, kernel: str) -> str | None:
+    """The driver token for the chosen wheel, or None if none is needed.
 
     None covers three cases that all mean "install nothing": no wheel, a wheel
     the kernel already drives, and a PID-compliant wheel on 6.15 or later,
     where hid-universal-pidff is in-tree.
     """
-    driver = wheel_driver_for(observed.wheel_id)
-    if driver is None or driver == "in-tree":
+    if wheel is None or wheel.driver == "in-tree":
         return None
-    if driver == "pidff" and kernel_at_least(observed.kernel, *PIDFF_IN_TREE_FROM):
+    driver = wheel.driver
+    if driver == "pidff" and kernel_at_least(kernel, *PIDFF_IN_TREE_FROM):
         return None
     return driver
 
 
 def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
-    """Install force feedback for a detected wheel, if the user asked for it.
+    """Install force feedback for the wheel the user picked, if any.
 
-    Silent and empty when nothing is plugged in: an optional section that
-    prompted anyway would block an unattended run forever.
+    Whether one is plugged in does not matter here: a DKMS module builds
+    without the device, and claims it the next time it is connected.
     """
-    if not answers.setup_wheel or not observed.wheel_id:
+    if answers.wheel is None:
         return []
 
     steps: list[Step] = []
-    driver = wheel_driver_to_install(observed)
+    driver = wheel_driver_to_install(answers.wheel, observed.kernel)
     if driver == "tminit":
         # Nobody has packaged this one. The plan says so and installs nothing,
         # rather than pretending.
@@ -509,7 +549,7 @@ def plan_wheel(answers: PostAnswers, observed: Observed) -> list[Step]:
         )
     )
     # Oversteer configures Logitech wheels specifically.
-    if observed.wheel_id.lower().startswith("046d:"):
+    if answers.wheel.vendor == "046d":
         steps.append(
             Step(
                 argv=["yay", "-S", "--noconfirm", "--needed", *AUR["oversteer"]],

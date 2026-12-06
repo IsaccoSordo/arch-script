@@ -137,8 +137,9 @@ HYDE_REF=v26.7.4 bash ~/setup.sh
 
 ### Racing wheels
 
-If a wheel is plugged in you get asked whether to set it up.
-Otherwise this step is skipped.
+`setup.sh` asks which wheel you have, from the families in the table below, and Enter means none.
+The wheel does not have to be plugged in, since the driver builds without it.
+If one is plugged in, it is picked as the default.
 
 Force feedback support varies a lot between wheels.
 Plenty are fine with the in-tree driver.
@@ -158,7 +159,7 @@ Which driver a wheel needs is not guessable from the brand, so it is looked up b
 | Moza, Cammus, Asetek, PXN, Simucube, VRS, FFBeast, OpenFFBoard | `hid-universal-pidff` | in-tree from 6.15, AUR below that |
 
 `jstest` and `evtest` come along with it, and Oversteer if the wheel is a Logitech.
-At the end it asks you to unplug and replug the wheel, then looks for force feedback, since a DKMS module built a minute ago will not claim the device until it is reconnected.
+If the wheel is plugged in, it then asks you to unplug and replug it and looks for force feedback, since a DKMS module built a minute ago will not claim the device until it is reconnected.
 
 The mapping comes from [JacKeTUs/linux-steering-wheels](https://github.com/JacKeTUs/linux-steering-wheels), which is worth a read if you are working out what your own wheel needs.
 

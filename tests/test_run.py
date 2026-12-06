@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
-from arch_installer.run import StepFailed, execute, format_plan
+from arch_installer.run import StepFailed, execute, format_plan, usb_ids
 from arch_installer.steps import Step
 
 PLAN = [
@@ -90,3 +92,17 @@ def test_a_failed_step_names_what_it_was_for() -> None:
 def test_a_step_runs_for_real_when_it_is_not_a_dry_run() -> None:
     """The other half of the dry-run test: this walks the whole path."""
     execute([Step(argv=["true"], why="Prove execution works")])
+
+
+def test_usb_ids_come_from_sysfs_not_lsusb(tmp_path: Path) -> None:
+    """The wheel default is read before anything is installed, usbutils
+    included. lsusb not being there crashed setup.sh before its first question.
+
+    Interfaces sit beside devices and have no ids; they are skipped.
+    """
+    for name, vendor, product in (("1-1", "046d", "c267"), ("1-2", "05ac", "024f")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "idVendor").write_text(f"{vendor}\n")
+        (tmp_path / name / "idProduct").write_text(f"{product}\n")
+    (tmp_path / "1-1:1.0").mkdir()
+    assert usb_ids(tmp_path) == ["046d:c267", "05ac:024f"]
