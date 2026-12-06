@@ -337,6 +337,30 @@ def test_efi_and_bios_install_grub_differently() -> None:
     assert not any("efibootmgr" in t for t in bios)
 
 
+def test_efi_also_installs_grub_at_the_removable_path() -> None:
+    """Some firmware drops the NVRAM entry, and then only EFI/BOOT/BOOTX64.EFI
+    boots. The named install goes first, so its entry is the one in use where
+    the firmware keeps it. BIOS has no fallback path and gets one install."""
+    efi = [
+        s.argv[2:]
+        for s in plan_chroot(Config(disk="/dev/nvme9n9", efi=True), "", "")
+        if s.argv[2:3] == ["grub-install"]
+    ]
+    assert len(efi) == 2
+    named, removable = efi
+    assert "--removable" not in named
+    assert "--bootloader-id=GRUB" in named
+    assert "--removable" in removable
+    assert all("--efi-directory=/boot/efi" in argv for argv in efi)
+
+    bios = [
+        s.argv[2:]
+        for s in plan_chroot(Config(disk="/dev/sdz", efi=False), "", "")
+        if s.argv[2:3] == ["grub-install"]
+    ]
+    assert bios == [["grub-install", "/dev/sdz"]]
+
+
 def test_a_machine_with_no_recognised_gpu_still_gets_a_driver() -> None:
     """A virtual machine reports no vendor. mesa covers virtio, vmware and qxl."""
     traces = chroot_for(Config(disk="/dev/nvme9n9", efi=True, gpus=()))

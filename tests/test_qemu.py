@@ -95,6 +95,8 @@ GAVE_UP = (
     "Kernel panic",
     "You are in emergency mode",
     "No bootable device",
+    # OVMF's version of the same, followed by a wait for a keypress.
+    "No bootable option or device was found",
 )
 
 # The address QEMU's user-mode networking gives the host. Fixed by slirp.
@@ -169,6 +171,10 @@ class Case:
     boot_until: str = REPORT_DONE
     boot_timeout: int = BOOT_TIMEOUT
     boot_stall: int | None = None
+    # Boot the installed disk on a fresh variable store, which holds no boot
+    # entries. That is firmware that never kept the one `grub-install` wrote,
+    # as an MSI X570 board did: only EFI/BOOT/BOOTX64.EFI is left to find.
+    forget_boot_entries: bool = False
 
 
 BIOS = Case(
@@ -285,6 +291,7 @@ fs = "ext4"
 device = "/dev/vdc"
 """,
     mounts=("/games", "/vault"),
+    forget_boot_entries=True,
     expected={
         "firmware": "uefi",
         "esp_fs": "vfat",
@@ -389,6 +396,12 @@ say root_fs "$(mounted / FSTYPE)"
 say root_label "$(mounted / LABEL)"
 say firmware "$([ -d /sys/firmware/efi ] && echo uefi || echo bios)"
 say esp_fs "$(mounted /boot/efi FSTYPE)"
+# The entry the firmware booted, by its label: GRUB when the entry
+# `grub-install` wrote was kept, something of the firmware's own when the
+# removable path was all it had.
+current=$(efibootmgr 2>/dev/null | sed -n 's/^BootCurrent: //p')
+[ -n "$current" ] && booted=$(efibootmgr | grep "^Boot$current" | cut -d' ' -f2-)
+say efi_booted "${{booted:-}}"
 
 swap_kb=$(awk 'NR==2 {{print $3+0}}' /proc/swaps)
 say swap_mb "$(( ${{swap_kb:-0}} / 1024 ))"
@@ -566,8 +579,8 @@ def firmware_args(case: Case, work: Path) -> list[str]:
 
     The variable store is a copy, and the same copy is handed to the install
     and to the boot after it. `grub-install` writes a boot entry into it, and a
-    fresh one for the second machine would throw that entry away and prove
-    nothing.
+    fresh one for the second machine throws that entry away -- which is what a
+    case with `forget_boot_entries` does on purpose, and nothing else may.
     """
     if not case.efi:
         return []
@@ -799,6 +812,10 @@ def perform(case: Case, tmp_path: Path) -> Ran:
             cpus=case.cpus,
         )
 
+    if case.forget_boot_entries:
+        # firmware_args copies a fresh store when there is none.
+        (work / "ovmf-vars.fd").unlink(missing_ok=True)
+
     # Boot the disk this time, with no ISO attached. Nothing but a bootloader
     # in the place that firmware looks, on a filesystem it can read, gets this
     # far -- and the report only arrives if systemd reached multi-user on the
@@ -845,6 +862,12 @@ def test_a_real_install_produces_a_disk_that_boots(case: Case, tmp_path: Path) -
         assert report.get(key) == value, f"{key}: {report.get(key)!r}\n{tail(booted)}"
 
     assert "wheel" in report["user_groups"].split(","), report["user_groups"]
+
+    # Which way the firmware found GRUB. Booting at all only proves one of the
+    # two worked, and each case is here for a particular one.
+    if case.efi:
+        named = report.get("efi_booted", "").startswith("GRUB")
+        assert named != case.forget_boot_entries, report.get("efi_booted")
 
     low, high = case.swap_mb
     assert low <= int(report["swap_mb"]) <= high, report["swap_mb"]

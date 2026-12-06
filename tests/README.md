@@ -92,6 +92,7 @@ Each one corresponds to a way a real install could hurt someone.
 - Everything in the chroot runs in the chroot.
   One missing `arch-chroot /mnt` and the command configures the ISO instead, which is thrown away at reboot.
 - A bootloader is always installed, in the place the firmware will look: the ESP under UEFI, the boot sector under BIOS.
+  Under UEFI it goes in twice, once with a boot entry and once at `EFI/BOOT/BOOTX64.EFI`, because an MSI X570 board threw the entry away and came up with no boot device.
 - NVIDIA gets kernel mode-setting, and the `kms` hook is removed along with it.
   The hook loads the in-tree driver early and takes the display before `nvidia_drm` can, which leaves Wayland coming up to a black screen.
 - A failed step stops the plan.
@@ -119,7 +120,7 @@ What each install is then checked against is not its own closing message: a one-
 | `bios` | The plainest one. No swap, no extra disk |
 | `uefi-swap-formatted-disk` | The ESP, `grub-install --target=x86_64-efi`, swap, a disk formatted ext4 |
 | `bios-swap-adopted-disk` | `fs = "keep"`, against a disk holding a file that has to survive |
-| `uefi-btrfs-two-secondaries` | btrfs, two secondary disks at once, UEFI with root on partition 2 |
+| `uefi-btrfs-two-secondaries` | btrfs, two secondary disks at once, UEFI with root on partition 2, booted by firmware that kept no boot entry |
 
 The first thing any of it caught was `chpasswd` refusing an empty password, which failed the run two steps from the end, on a disk already wiped, installed onto and given a bootloader.
 Every other test checks what the installer would do, which cannot catch a wrong order of two independent steps or a missing `sync`.
