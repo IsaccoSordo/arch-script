@@ -224,6 +224,20 @@ def _plan_bootloader(config: Config) -> list[Step]:
                 ],
                 "Install GRUB into the EFI system partition",
             ),
+            # Some firmware never keeps the NVRAM entry the step above writes
+            # (an MSI X570 board came up with no boot device at all), and then
+            # nothing points at EFI/GRUB. EFI/BOOT/BOOTX64.EFI is the path every
+            # UEFI firmware reads without an entry. --removable leaves NVRAM
+            # alone, so it runs second and the named entry stays first in line.
+            _chroot(
+                [
+                    "grub-install",
+                    "--target=x86_64-efi",
+                    "--efi-directory=/boot/efi",
+                    "--removable",
+                ],
+                "Install GRUB at the fallback path EFI/BOOT/BOOTX64.EFI",
+            ),
         ]
     else:
         steps = [
